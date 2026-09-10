@@ -310,3 +310,34 @@ func runMutationJSON(t *testing.T, args []string, options Options) mutationResul
 	}
 	return envelope.Data
 }
+
+func TestCNAMEUnderscoreTargetCreateAndUpdate(t *testing.T) {
+	state := newMutationServer(t)
+	defer state.server.Close()
+	options := testOptions(state.server.URL)
+	target := "109_70_197_43.rz.it.kolb-antik.com."
+	args := []string{"--json", "--environment", "ote", "dns", "records", "create", "example.test", "--type", "CNAME", "--name", "gw", "--value", target}
+	preview := runMutationJSON(t, args, options)
+	if preview.Applied || state.mutations != 0 {
+		t.Fatal("preview mutated state")
+	}
+	created := runMutationJSON(t, append(args, "--expect", preview.Expect, "--apply"), options)
+	if !created.Verified || created.Final == nil || created.Final.Value != target {
+		t.Fatalf("unexpected create: %#v", created)
+	}
+	args = []string{"--json", "--environment", "ote", "dns", "records", "update", "example.test", "--id", created.Final.ID, "--ttl", "7200"}
+	preview = runMutationJSON(t, args, options)
+	if preview.Applied || state.mutations != 1 {
+		t.Fatal("update preview mutated state")
+	}
+	updated := runMutationJSON(t, append(args, "--expect", preview.Expect, "--apply"), options)
+	if !updated.Verified || updated.Final == nil || updated.Final.Value != target || updated.Final.TTL != 7200 {
+		t.Fatalf("unexpected update: %#v", updated)
+	}
+	args = []string{"--json", "--environment", "ote", "dns", "records", "update", "example.test", "--id", created.Final.ID, "--value", "OTHER_Target.example.test"}
+	preview = runMutationJSON(t, args, options)
+	updated = runMutationJSON(t, append(args, "--expect", preview.Expect, "--apply"), options)
+	if !updated.Verified || updated.Final == nil || updated.Final.Value != "other_target.example.test." {
+		t.Fatalf("unexpected target update: %#v", updated)
+	}
+}

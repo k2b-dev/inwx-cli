@@ -181,6 +181,10 @@ These are previews too. Review each diff, then repeat only the intended command
 with its fresh `--expect` token and `--apply`. Names and values never select a
 destructive target.
 
+CNAME targets accept ASCII underscore labels, such as
+`109_70_197_43.rz.example.com`. Create and update commands normalize these
+targets just like record reads. MX targets retain hostname validation.
+
 For TXT values or other data that should not appear in process arguments, use
 `--value-file` or `--value-stdin`:
 

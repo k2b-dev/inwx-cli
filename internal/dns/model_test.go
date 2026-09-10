@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -143,6 +144,8 @@ func TestNewRecordNormalizesMutableTypes(t *testing.T) {
 		{"A", "192.0.2.1", nil, "192.0.2.1"},
 		{"AAAA", "2001:0db8::1", nil, "2001:db8::1"},
 		{"CNAME", "Target.Example", nil, "target.example."},
+		{"CNAME", "109_70_197_43.RZ.it.kolb-antik.com", nil, "109_70_197_43.rz.it.kolb-antik.com."},
+		{"CNAME", "_Service.Bücher.Example.", nil, "_service.xn--bcher-kva.example."},
 		{"TXT", "exact text", nil, "exact text"},
 		{"MX", "Mail.Example.", &priority, "mail.example."},
 	}
@@ -172,7 +175,7 @@ func TestNewRecordRejectsMalformedAndUnsupportedInput(t *testing.T) {
 	}{
 		{"A", "2001:db8::1", 300, nil},
 		{"AAAA", "192.0.2.1", 300, nil},
-		{"CNAME", "109_70_197_43.rz.example.test", 300, nil},
+		{"CNAME", "bad_!.example.test", 300, nil},
 		{"TXT", "line\nbreak", 300, nil},
 		{"SRV", "value", 300, nil},
 		{"A", "192.0.2.1", 299, nil},
@@ -184,5 +187,19 @@ func TestNewRecordRejectsMalformedAndUnsupportedInput(t *testing.T) {
 		); err == nil {
 			t.Fatalf("accepted invalid %s value %q", test.recordType, test.value)
 		}
+	}
+}
+
+func TestCNAMETargetRejectsMalformedNames(t *testing.T) {
+	for _, target := range []string{"", " target.example", "a_.example..", "a_..example", "-a_.example", "a_-.example", "*.example", "é_.example", "a_/b.example", strings.Repeat("a", 64) + "_.example", strings.Repeat("a_"+strings.Repeat("a", 60)+".", 4) + "example"} {
+		t.Run(target, func(t *testing.T) {
+			if _, err := NewRecord("example.test", "www", "CNAME", target, 300, nil); err == nil {
+				t.Fatalf("accepted malformed target %q", target)
+			}
+		})
+	}
+	priority := uint16(10)
+	if _, err := NewRecord("example.test", "@", "MX", "mail_host.example", 300, &priority); err == nil {
+		t.Fatal("MX hostname validation unexpectedly changed")
 	}
 }

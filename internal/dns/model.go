@@ -274,12 +274,16 @@ func normalizeValue(recordType, value string) (string, error) {
 		if value == "" || value != strings.TrimSpace(value) {
 			return "", errors.New("target must be non-empty without surrounding whitespace")
 		}
-		ascii, err := idna.Lookup.ToASCII(strings.TrimSuffix(value, "."))
+		toASCII := idna.Lookup.ToASCII
+		if recordType == "CNAME" {
+			toASCII = asciiRecordName
+		}
+		ascii, err := toASCII(strings.TrimSuffix(value, "."))
 		if err != nil {
 			return "", err
 		}
 		ascii = strings.ToLower(ascii)
-		if err := validateDomain(ascii, false); err != nil {
+		if err := validateDomain(ascii, recordType == "CNAME"); err != nil {
 			return "", err
 		}
 		return ascii + ".", nil
