@@ -14,8 +14,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    name: Verify
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build:
     name: Build (${{ matrix.os }}/${{ matrix.arch }})
+    needs: verify
     strategy:
       fail-fast: true
       matrix:
@@ -41,7 +48,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: 1.26.5
+          go-version: 1.27.5
           cache: true
       - name: Validate tag and runner
         env:
@@ -49,6 +56,10 @@ jobs:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
           printf '%s\n' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+          head -n 1 .github/release-notes.md | grep -Fxq "# inwx ${GITHUB_REF_NAME}"
+          for page in README.md docs-site/docs/en/installation.md; do
+            grep -Fq "inwx-cli/${GITHUB_REF_NAME}/scripts/install.sh | sh -s -- --version=${GITHUB_REF_NAME}" "$page"
+          done
           test "$(go env GOOS)" = "$EXPECTED_OS"
           test "$(go env GOARCH)" = "$EXPECTED_ARCH"
           git fetch --no-tags origin main
