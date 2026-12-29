@@ -103,17 +103,17 @@ func TestUnknownRecordTypePassesThroughReadOnly(t *testing.T) {
 func TestFromAPIPreservesNonCanonicalTargetReadOnly(t *testing.T) {
 	t.Parallel()
 
-	record, err := FromAPI("kolb-antik.com.", RawRecord{
+	record, err := FromAPI("example.com.", RawRecord{
 		ID:      "92",
-		Name:    "gw.it.kolb-antik.com",
+		Name:    "gw.it.example.com",
 		Type:    "CNAME",
-		Content: "109_70_197_43.rz.it.kolb-antik.com",
+		Content: "192_0_2_43.rz.it.example.com",
 		TTL:     300,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.ID != "92" || record.Value != "109_70_197_43.rz.it.kolb-antik.com." {
+	if record.ID != "92" || record.Value != "192_0_2_43.rz.it.example.com." {
 		t.Fatalf("provider target was not preserved: %#v", record)
 	}
 }
@@ -144,7 +144,7 @@ func TestNewRecordNormalizesMutableTypes(t *testing.T) {
 		{"A", "192.0.2.1", nil, "192.0.2.1"},
 		{"AAAA", "2001:0db8::1", nil, "2001:db8::1"},
 		{"CNAME", "Target.Example", nil, "target.example."},
-		{"CNAME", "109_70_197_43.RZ.it.kolb-antik.com", nil, "109_70_197_43.rz.it.kolb-antik.com."},
+		{"CNAME", "192_0_2_43.RZ.it.example.com", nil, "192_0_2_43.rz.it.example.com."},
 		{"CNAME", "_Service.Bücher.Example.", nil, "_service.xn--bcher-kva.example."},
 		{"TXT", "exact text", nil, "exact text"},
 		{"MX", "Mail.Example.", &priority, "mail.example."},
