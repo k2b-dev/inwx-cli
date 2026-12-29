@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -46,10 +45,28 @@ type commandError struct {
 	Message    string
 	APICode    int
 	ReasonCode string
+	// Details is optional structured data for JSON. DetailText is the same
+	// information for people.
+	Details    any
+	DetailText string
+	// AfterWrite marks errors that describe the state after a write. They
+	// stay visible when the command was interrupted.
+	AfterWrite bool
 }
 
 func (err *commandError) Error() string {
 	return err.Message
+}
+
+// invocation is the state of one command run.
+type invocation struct {
+	stdout      *outputWriter
+	global      globalOptions
+	environment config.Environment
+	options     Options
+	credentials config.Credentials
+	// exit is the code of a command that finished without an error.
+	exit int
 }
 
 func Run(
@@ -62,55 +79,85 @@ func Run(
 	if options.LookupEnv == nil {
 		options.LookupEnv = os.LookupEnv
 	}
+	if options.Now == nil {
+		options.Now = time.Now
+	}
+	run := &invocation{stdout: &outputWriter{writer: stdout}, options: options}
 
 	global, rest, err := parseGlobal(args)
+	run.global = global
+	run.environment.Name = environmentLabel(global, options)
 	if err != nil {
-		return writeFailure(stderr, global.json, "", environmentLabel(global, options), usageError(err))
+		return run.writeFailure(stderr, "", usageError(err))
 	}
-
 	environment, err := config.ResolveEnvironment(global.environment, options.LookupEnv)
 	if err != nil {
-		return writeFailure(stderr, global.json, "", environmentLabel(global, options), configError(err))
+		return run.writeFailure(stderr, "", configError(err))
 	}
 	if options.EndpointOverride != "" {
 		environment.Endpoint = options.EndpointOverride
 	}
+	run.environment = environment
 
 	if len(rest) == 0 {
-		writeRootHelp(stdout)
-		return 0
+		rest = []string{"help"}
 	}
-
-	command := commandName(rest)
-	ctx, cancel := context.WithTimeout(parent, global.timeout)
-	defer cancel()
-
-	var runErr *commandError
-	switch rest[0] {
-	case "help":
-		if len(rest) != 1 {
-			runErr = usageError(errors.New("help accepts no arguments"))
-		} else {
-			writeRootHelp(stdout)
-		}
-	case "version":
-		runErr = runVersion(rest[1:], stdout, global, environment, options)
-	case "auth":
-		runErr = runAuth(ctx, rest[1:], stdout, global, environment, options)
-	case "dns":
-		runErr = runDNS(ctx, rest[1:], stdout, global, environment, options)
-	default:
-		runErr = usageError(fmt.Errorf("unknown command %q", rest[0]))
+	runErr := run.dispatch(parent, rest)
+	if runErr == nil && run.stdout.err != nil {
+		runErr = outputError(run.stdout.err)
 	}
 	if runErr == nil {
-		return 0
+		return run.exit
 	}
 	if errors.Is(parent.Err(), context.Canceled) {
-		runErr.Code = 130
-		runErr.Kind = "interrupted"
-		runErr.Message = "interrupted"
+		message := "interrupted"
+		if runErr.AfterWrite {
+			message += "; " + runErr.Message
+		}
+		runErr.Code, runErr.Kind, runErr.Message = 130, "interrupted", message
+	} else if runErr.Kind == "usage" {
+		runErr.Message += misplacedGlobalFlag(rest)
 	}
-	return writeFailure(stderr, global.json, command, environment.Name, runErr)
+	return run.writeFailure(stderr, commandName(rest), runErr)
+}
+
+func (run *invocation) dispatch(parent context.Context, args []string) *commandError {
+	switch args[0] {
+	case "help":
+		if len(args) != 1 {
+			return usageError(errors.New("help accepts no arguments"))
+		}
+		writeRootHelp(run.stdout)
+		return nil
+	case "version":
+		return run.version(args[1:])
+	case "auth":
+		return run.auth(parent, args[1:])
+	case "dns":
+		return run.dns(parent, args[1:])
+	default:
+		return usageError(fmt.Errorf("unknown command %q", args[0]))
+	}
+}
+
+// deadline limits one command.
+func (run *invocation) deadline(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, run.global.timeout)
+}
+
+func misplacedGlobalFlag(args []string) string {
+	for _, arg := range args {
+		name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		switch name {
+		case "json", "environment", "timeout", "retries":
+			return fmt.Sprintf("; --%s is a global flag and belongs before the command: inwx --%s ... %s",
+				name, name, args[0])
+		}
+	}
+	return ""
 }
 
 func parseGlobal(args []string) (globalOptions, []string, error) {
@@ -140,15 +187,9 @@ func parseGlobal(args []string) (globalOptions, []string, error) {
 	return options, flags.Args(), nil
 }
 
-func runVersion(
-	args []string,
-	stdout io.Writer,
-	global globalOptions,
-	environment config.Environment,
-	options Options,
-) *commandError {
+func (run *invocation) version(args []string) *commandError {
 	if len(args) == 1 && isHelp(args[0]) {
-		_, _ = fmt.Fprintln(stdout, "Usage: inwx [global flags] version")
+		run.usage(usageVersion)
 		return nil
 	}
 	if len(args) != 0 {
@@ -159,191 +200,148 @@ func runVersion(
 		Commit  string `json:"commit"`
 		Date    string `json:"date"`
 	}{
-		Version: options.Version,
-		Commit:  options.Commit,
-		Date:    options.Date,
+		Version: run.options.Version,
+		Commit:  run.options.Commit,
+		Date:    run.options.Date,
 	}
-	if global.json {
-		return writeSuccess(stdout, "version", environment.Name, data)
+	if run.global.json {
+		return run.writeSuccess("version", data)
 	}
-	_, _ = fmt.Fprintf(stdout, "inwx %s (commit %s, built %s)\n", data.Version, data.Commit, data.Date)
+	_, _ = fmt.Fprintf(run.stdout, "inwx %s (commit %s, built %s)\n", data.Version, data.Commit, data.Date)
 	return nil
 }
 
-func runAuth(
-	ctx context.Context,
-	args []string,
-	stdout io.Writer,
-	global globalOptions,
-	environment config.Environment,
-	options Options,
-) *commandError {
-	if len(args) == 1 && isHelp(args[0]) {
-		_, _ = fmt.Fprintln(stdout, "Usage: inwx [global flags] auth check")
-		return nil
-	}
-	if len(args) == 2 && args[0] == "check" && isHelp(args[1]) {
-		_, _ = fmt.Fprintln(stdout, "Usage: inwx [global flags] auth check")
+func (run *invocation) auth(parent context.Context, args []string) *commandError {
+	if len(args) == 1 && isHelp(args[0]) ||
+		len(args) == 2 && args[0] == "check" && isHelp(args[1]) {
+		run.usage(usageAuthCheck)
 		return nil
 	}
 	if len(args) != 1 || args[0] != "check" {
 		return usageError(errors.New("usage: inwx auth check"))
 	}
 
-	client, credentials, err := authenticatedClient(ctx, global, environment, options)
-	if err != nil {
-		return classify(err, credentials)
+	ctx, cancel := run.deadline(parent)
+	defer cancel()
+	client, failure := run.connect(ctx)
+	if failure != nil {
+		return failure
 	}
 	defer logout(client)
 
 	data := struct {
 		Authenticated bool `json:"authenticated"`
 	}{Authenticated: true}
-	if global.json {
-		return writeSuccess(stdout, "auth.check", environment.Name, data)
+	if run.global.json {
+		return run.writeSuccess("auth.check", data)
 	}
-	_, _ = fmt.Fprintf(stdout, "Authentication successful (%s)\n", environment.Name)
+	_, _ = fmt.Fprintf(run.stdout, "Authentication successful (%s)\n", run.environment.Name)
 	return nil
 }
 
-func runDNS(
-	ctx context.Context,
-	args []string,
-	stdout io.Writer,
-	global globalOptions,
-	environment config.Environment,
-	options Options,
-) *commandError {
+func (run *invocation) dns(parent context.Context, args []string) *commandError {
 	if len(args) == 1 && isHelp(args[0]) {
-		_, _ = io.WriteString(stdout, `Usage:
-  inwx [global flags] dns zones list
-  inwx [global flags] dns records list <zone> [--type TYPE] [--name NAME]
-  inwx [global flags] dns records create|update|delete ...
-`)
+		run.usage(usageZonesList, usageRecordsList, usageCreate, usageUpdate, usageDelete)
 		return nil
 	}
-	if len(args) < 2 {
-		return usageError(errors.New("usage: inwx dns zones list | inwx dns records list <zone>"))
+	if len(args) == 0 {
+		return usageError(errors.New("usage: inwx dns zones|records"))
 	}
 	switch args[0] {
 	case "zones":
-		if len(args) == 2 && isHelp(args[1]) {
-			_, _ = fmt.Fprintln(stdout, "Usage: inwx [global flags] dns zones list")
-			return nil
-		}
-		if len(args) == 3 && args[1] == "list" && isHelp(args[2]) {
-			_, _ = fmt.Fprintln(stdout, "Usage: inwx [global flags] dns zones list")
-			return nil
-		}
-		if len(args) != 2 || args[1] != "list" {
-			return usageError(errors.New("usage: inwx dns zones list"))
-		}
-		return runZones(ctx, stdout, global, environment, options)
+		return run.zones(parent, args[1:])
 	case "records":
-		if len(args) == 2 && isHelp(args[1]) {
-			_, _ = io.WriteString(stdout, `Usage:
-  inwx [global flags] dns records list <zone> [--type TYPE] [--name NAME]
-  inwx [global flags] dns records create <zone> --type TYPE --name NAME ...
-  inwx [global flags] dns records update <zone> --id ID ...
-  inwx [global flags] dns records delete <zone> --id ID ...
-`)
-			return nil
-		}
-		if len(args) == 3 && args[1] == "list" && isHelp(args[2]) {
-			_, _ = fmt.Fprintln(
-				stdout,
-				"Usage: inwx [global flags] dns records list <zone> [--type TYPE] [--name NAME]",
-			)
-			return nil
-		}
-		switch args[1] {
-		case "list":
-			return runRecords(ctx, args[2:], stdout, global, environment, options)
-		case "create", "update", "delete":
-			return runRecordMutation(ctx, args[1], args[2:], stdout, global, environment, options)
-		default:
-			return usageError(errors.New("usage: inwx dns records list|create|update|delete"))
-		}
+		return run.records(parent, args[1:])
 	default:
 		return usageError(fmt.Errorf("unknown dns command %q", args[0]))
 	}
 }
 
-func runZones(
-	ctx context.Context,
-	stdout io.Writer,
-	global globalOptions,
-	environment config.Environment,
-	options Options,
-) *commandError {
-	client, credentials, err := authenticatedClient(ctx, global, environment, options)
-	if err != nil {
-		return classify(err, credentials)
+func (run *invocation) zones(parent context.Context, args []string) *commandError {
+	if len(args) == 1 && isHelp(args[0]) ||
+		len(args) == 2 && args[0] == "list" && isHelp(args[1]) {
+		run.usage(usageZonesList)
+		return nil
+	}
+	if len(args) != 1 || args[0] != "list" {
+		return usageError(errors.New("usage: inwx dns zones list"))
+	}
+
+	ctx, cancel := run.deadline(parent)
+	defer cancel()
+	client, failure := run.connect(ctx)
+	if failure != nil {
+		return failure
 	}
 	defer logout(client)
 
 	zones, err := client.ListZones(ctx)
 	if err != nil {
-		return classify(err, credentials)
+		return classify(err)
 	}
 	data := struct {
 		Zones []inwx.Zone `json:"zones"`
 	}{Zones: zones}
-	if global.json {
-		return writeSuccess(stdout, "dns.zones.list", environment.Name, data)
+	if run.global.json {
+		return run.writeSuccess("dns.zones.list", data)
 	}
 	if len(zones) == 0 {
-		_, _ = fmt.Fprintln(stdout, "No zones found.")
+		_, _ = fmt.Fprintln(run.stdout, "No zones found.")
 		return nil
 	}
-	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	table := tabwriter.NewWriter(run.stdout, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(table, "ZONE\tTYPE")
 	for _, zone := range zones {
-		_, _ = fmt.Fprintf(table, "%s\t%s\n", zone.Name, zone.Type)
+		_, _ = fmt.Fprintf(table, "%s\t%s\n", printable(zone.Name), printable(zone.Type))
 	}
 	_ = table.Flush()
 	return nil
 }
 
-func runRecords(
-	ctx context.Context,
-	args []string,
-	stdout io.Writer,
-	global globalOptions,
-	environment config.Environment,
-	options Options,
-) *commandError {
-	if len(args) == 0 {
-		return usageError(errors.New("usage: inwx dns records list <zone> [--type TYPE] [--name NAME]"))
-	}
-	if len(args) == 2 && isHelp(args[1]) {
-		_, _ = fmt.Fprintln(
-			stdout,
-			"Usage: inwx [global flags] dns records list <zone> [--type TYPE] [--name NAME]",
-		)
+func (run *invocation) records(parent context.Context, args []string) *commandError {
+	if len(args) == 1 && isHelp(args[0]) {
+		run.usage(usageRecordsList, usageCreate, usageUpdate, usageDelete)
 		return nil
 	}
-	zone, err := dns.NormalizeZone(args[0])
+	if len(args) == 0 {
+		return usageError(errors.New("usage: inwx dns records list|create|update|delete"))
+	}
+	switch args[0] {
+	case "list":
+		return run.listRecords(parent, args[1:])
+	case "create", "update", "delete":
+		return run.mutateRecord(parent, args[0], args[1:])
+	default:
+		return usageError(errors.New("usage: inwx dns records list|create|update|delete"))
+	}
+}
+
+func (run *invocation) listRecords(parent context.Context, args []string) *commandError {
+	var typeFilter, nameFilter string
+	flags := newFlagSet("records list")
+	flags.StringVar(&typeFilter, "type", "", "")
+	flags.StringVar(&nameFilter, "name", "", "")
+	positional, err := parseArgs(flags, args, 1)
+	if errors.Is(err, flag.ErrHelp) {
+		run.usage(usageRecordsList)
+		return nil
+	}
 	if err != nil {
 		return usageError(err)
 	}
-
-	flags := flag.NewFlagSet("records list", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	var typeFilter, nameFilter string
-	flags.StringVar(&typeFilter, "type", "", "")
-	flags.StringVar(&nameFilter, "name", "", "")
-	if err := flags.Parse(args[1:]); err != nil {
+	if len(positional) != 1 {
+		return usageError(errors.New("usage: inwx dns records list <zone> [--type TYPE] [--name NAME]"))
+	}
+	zone, err := dns.NormalizeZone(positional[0])
+	if err != nil {
 		return usageError(err)
 	}
-	if flags.NArg() != 0 {
-		return usageError(errors.New("records list received unexpected arguments"))
-	}
 	typeFilter = strings.ToUpper(typeFilter)
-	if typeFilter != "" && !supportedFilterType(typeFilter) {
-		return usageError(errors.New("--type must be A, AAAA, CNAME, TXT, or MX"))
+	if strings.ContainsFunc(typeFilter, func(character rune) bool {
+		return (character < 'A' || character > 'Z') && (character < '0' || character > '9')
+	}) {
+		return usageError(errors.New("--type must be a record type such as A, MX, or CAA"))
 	}
-
 	canonicalName := ""
 	if nameFilter != "" {
 		canonicalName, _, err = dns.NormalizeInputName(nameFilter, zone)
@@ -352,15 +350,17 @@ func runRecords(
 		}
 	}
 
-	client, credentials, clientErr := authenticatedClient(ctx, global, environment, options)
-	if clientErr != nil {
-		return classify(clientErr, credentials)
+	ctx, cancel := run.deadline(parent)
+	defer cancel()
+	client, failure := run.connect(ctx)
+	if failure != nil {
+		return failure
 	}
 	defer logout(client)
 
-	records, clientErr := client.ListRecords(ctx, zone)
-	if clientErr != nil {
-		return classify(clientErr, credentials)
+	records, err := client.ListRecords(ctx, zone)
+	if err != nil {
+		return classify(err)
 	}
 	filtered := records[:0]
 	for _, record := range records {
@@ -377,14 +377,14 @@ func runRecords(
 		Zone    string       `json:"zone"`
 		Records []dns.Record `json:"records"`
 	}{Zone: zone, Records: filtered}
-	if global.json {
-		return writeSuccess(stdout, "dns.records.list", environment.Name, data)
+	if run.global.json {
+		return run.writeSuccess("dns.records.list", data)
 	}
 	if len(filtered) == 0 {
-		_, _ = fmt.Fprintf(stdout, "No records found in %s.\n", zone)
+		_, _ = fmt.Fprintf(run.stdout, "No records found in %s.\n", zone)
 		return nil
 	}
-	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	table := tabwriter.NewWriter(run.stdout, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(table, "ID\tNAME\tTYPE\tVALUE\tTTL\tPRIORITY")
 	for _, record := range filtered {
 		priority := "-"
@@ -394,10 +394,10 @@ func runRecords(
 		_, _ = fmt.Fprintf(
 			table,
 			"%s\t%s\t%s\t%s\t%d\t%s\n",
-			record.ID,
-			record.Name,
-			record.Type,
-			record.Value,
+			printable(record.ID),
+			printable(record.Name),
+			printable(record.Type),
+			printable(record.Value),
 			record.TTL,
 			priority,
 		)
@@ -406,74 +406,29 @@ func runRecords(
 	return nil
 }
 
-func authenticatedClient(
-	ctx context.Context,
-	global globalOptions,
-	environment config.Environment,
-	options Options,
-) (*inwx.Client, config.Credentials, error) {
-	credentials, err := config.LoadCredentials(options.LookupEnv)
+func (run *invocation) connect(ctx context.Context) (*inwx.Client, *commandError) {
+	credentials, err := config.LoadCredentials(run.options.LookupEnv)
 	if err != nil {
-		return nil, credentials, err
+		return nil, configError(err)
 	}
+	run.credentials = credentials
 	client, err := inwx.New(inwx.Options{
-		Endpoint:     environment.Endpoint,
+		Endpoint:     run.environment.Endpoint,
 		Username:     credentials.Username,
 		Password:     credentials.Password,
 		SharedSecret: credentials.SharedSecret,
-		Retries:      global.retries,
-		HTTPClient:   options.HTTPClient,
-		Now:          options.Now,
-		Sleep:        options.Sleep,
+		Retries:      run.global.retries,
+		HTTPClient:   run.options.HTTPClient,
+		Now:          run.options.Now,
+		Sleep:        run.options.Sleep,
 	})
 	if err != nil {
-		return nil, credentials, err
+		return nil, classify(err)
 	}
 	if err := client.Login(ctx); err != nil {
-		return nil, credentials, err
+		return nil, classify(err)
 	}
-	return client, credentials, nil
-}
-
-func classify(err error, credentials config.Credentials) *commandError {
-	message := redact(err.Error(), credentials)
-	var auth *inwx.AuthError
-	if errors.As(err, &auth) {
-		result := &commandError{Code: 3, Kind: "authentication", Message: message}
-		var api *inwx.APIError
-		if errors.As(err, &api) {
-			result.APICode = api.Code
-			result.ReasonCode = api.ReasonCode
-		}
-		return result
-	}
-	var api *inwx.APIError
-	if errors.As(err, &api) {
-		return &commandError{
-			Code:       4,
-			Kind:       "api",
-			Message:    message,
-			APICode:    api.Code,
-			ReasonCode: api.ReasonCode,
-		}
-	}
-	if strings.Contains(message, "INWX_") {
-		return configError(errors.New(message))
-	}
-	return &commandError{Code: 4, Kind: "api", Message: message}
-}
-
-func redact(message string, credentials config.Credentials) string {
-	for _, secret := range []string{
-		credentials.Username,
-		credentials.Password,
-		credentials.SharedSecret,
-	} {
-		if secret != "" {
-			message = strings.ReplaceAll(message, secret, "[REDACTED]")
-		}
-	}
-	return message
+	return client, nil
 }
 
 func logout(client *inwx.Client) {
@@ -482,106 +437,30 @@ func logout(client *inwx.Client) {
 	_ = client.Logout(ctx)
 }
 
-func supportedFilterType(value string) bool {
-	switch value {
-	case "A", "AAAA", "CNAME", "TXT", "MX":
-		return true
-	default:
-		return false
+func newFlagSet(name string) *flag.FlagSet {
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	return flags
+}
+
+// parseArgs reads up to limit leading positional arguments and then flags. It
+// returns flag.ErrHelp for --help in any position where a flag is allowed.
+func parseArgs(flags *flag.FlagSet, args []string, limit int) ([]string, error) {
+	count := 0
+	for count < len(args) && count < limit && !strings.HasPrefix(args[count], "-") {
+		count++
 	}
+	if err := flags.Parse(args[count:]); err != nil {
+		return nil, err
+	}
+	if flags.NArg() != 0 {
+		return nil, fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	return args[:count], nil
 }
 
 func isHelp(value string) bool {
 	return value == "--help" || value == "-h"
-}
-
-func writeSuccess(
-	writer io.Writer,
-	command string,
-	environment string,
-	data any,
-) *commandError {
-	envelope := struct {
-		SchemaVersion string `json:"schema_version"`
-		Command       string `json:"command"`
-		Environment   string `json:"environment"`
-		OK            bool   `json:"ok"`
-		Data          any    `json:"data"`
-	}{
-		SchemaVersion: schemaVersion,
-		Command:       command,
-		Environment:   environment,
-		OK:            true,
-		Data:          data,
-	}
-	if err := json.NewEncoder(writer).Encode(envelope); err != nil {
-		return &commandError{Code: 4, Kind: "output", Message: err.Error()}
-	}
-	return nil
-}
-
-func writeFailure(
-	writer io.Writer,
-	jsonMode bool,
-	command string,
-	environment string,
-	err *commandError,
-) int {
-	if !jsonMode {
-		_, _ = fmt.Fprintf(writer, "inwx: %s\n", err.Message)
-		return err.Code
-	}
-	errorData := struct {
-		Kind       string `json:"kind"`
-		Message    string `json:"message"`
-		APICode    int    `json:"api_code,omitempty"`
-		ReasonCode string `json:"reason_code,omitempty"`
-	}{
-		Kind:       err.Kind,
-		Message:    err.Message,
-		APICode:    err.APICode,
-		ReasonCode: err.ReasonCode,
-	}
-	envelope := struct {
-		SchemaVersion string `json:"schema_version"`
-		Command       string `json:"command"`
-		Environment   string `json:"environment"`
-		OK            bool   `json:"ok"`
-		Error         any    `json:"error"`
-	}{
-		SchemaVersion: schemaVersion,
-		Command:       command,
-		Environment:   environment,
-		OK:            false,
-		Error:         errorData,
-	}
-	_ = json.NewEncoder(writer).Encode(envelope)
-	return err.Code
-}
-
-func usageError(err error) *commandError {
-	return &commandError{Code: 2, Kind: "usage", Message: err.Error()}
-}
-
-func configError(err error) *commandError {
-	return &commandError{Code: 3, Kind: "configuration", Message: err.Error()}
-}
-
-func commandName(args []string) string {
-	if len(args) == 0 {
-		return ""
-	}
-	parts := make([]string, 0, 3)
-	for _, value := range args {
-		if strings.HasPrefix(value, "-") {
-			break
-		}
-		parts = append(parts, value)
-		if len(parts) == 3 {
-			break
-		}
-	}
-	return strings.Join(parts, ".")
 }
 
 func environmentLabel(global globalOptions, options Options) string {

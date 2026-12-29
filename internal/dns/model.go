@@ -9,13 +9,16 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/idna"
 )
 
+// INWX rejects TTL values outside this range.
 const (
 	MinTTL = 300
-	MaxTTL = 2147483647
+	MaxTTL = 2764800
 )
 
 type StringID string
@@ -52,17 +55,35 @@ type RawRecord struct {
 	Content  string   `json:"content"`
 	TTL      int      `json:"ttl"`
 	Priority uint64   `json:"prio"`
+
+	RedirectType        string `json:"urlRedirectType"`
+	RedirectAppend      bool   `json:"urlAppend"`
+	RedirectTitle       string `json:"urlRedirectTitle"`
+	RedirectDescription string `json:"urlRedirectDescription"`
+	RedirectKeywords    string `json:"urlRedirectKeywords"`
+	RedirectFavIcon     string `json:"urlRedirectFavIcon"`
 }
 
 type Record struct {
-	ID       string  `json:"id"`
-	Zone     string  `json:"zone"`
-	Name     string  `json:"name"`
-	FQDN     string  `json:"fqdn"`
-	Type     string  `json:"type"`
-	Value    string  `json:"value"`
-	TTL      int     `json:"ttl"`
-	Priority *uint16 `json:"priority,omitempty"`
+	ID       string    `json:"id"`
+	Zone     string    `json:"zone"`
+	Name     string    `json:"name"`
+	FQDN     string    `json:"fqdn"`
+	Type     string    `json:"type"`
+	Value    string    `json:"value"`
+	TTL      int       `json:"ttl"`
+	Priority *uint16   `json:"priority,omitempty"`
+	Redirect *Redirect `json:"redirect,omitempty"`
+}
+
+// Redirect holds the settings INWX keeps next to the value of a URL record.
+type Redirect struct {
+	Type        string `json:"type"`
+	Append      bool   `json:"append"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	Keywords    string `json:"keywords,omitempty"`
+	FavIcon     string `json:"fav_icon,omitempty"`
 }
 
 func NormalizeZone(input string) (string, error) {
@@ -96,12 +117,8 @@ func NormalizeInputName(input, zone string) (string, string, error) {
 	}
 
 	absoluteInput := strings.HasSuffix(input, ".")
-	ascii, err := asciiRecordName(strings.TrimSuffix(input, "."))
+	ascii, err := ownerName(strings.TrimSuffix(input, "."))
 	if err != nil {
-		return "", "", fmt.Errorf("invalid record name: %w", err)
-	}
-	ascii = strings.ToLower(ascii)
-	if err := validateDomain(ascii, true); err != nil {
 		return "", "", fmt.Errorf("invalid record name: %w", err)
 	}
 
@@ -118,61 +135,69 @@ func NormalizeInputName(input, zone string) (string, string, error) {
 	}
 
 	fqdn := ascii + "." + zoneName
-	if err := validateDomain(fqdn, true); err != nil {
-		return "", "", fmt.Errorf("invalid record name: %w", err)
+	if len(fqdn) > maxNameLength {
+		return "", "", errors.New("invalid record name: domain length must be 1..253 bytes")
 	}
 	return ascii, fqdn + ".", nil
 }
 
+// ZoneFromAPI keeps a zone readable even when its name would not be accepted
+// as input.
+func ZoneFromAPI(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." {
+		return "", errors.New("zone name is empty")
+	}
+	return lenientName(strings.TrimSuffix(name, ".")) + ".", nil
+}
+
+// FromAPI normalizes what it understands and keeps everything else as INWX
+// delivered it. One unusual record must never hide the rest of a zone. Input
+// rules belong to NewRecord and Changes.
 func FromAPI(zone string, raw RawRecord) (Record, error) {
-	zoneName := strings.TrimSuffix(zone, ".")
-	asciiName, err := asciiRecordName(strings.TrimSuffix(raw.Name, "."))
-	if err != nil {
-		return Record{}, fmt.Errorf("invalid API record name: %w", err)
+	if raw.ID == "" {
+		return Record{}, errors.New("record ID is empty")
 	}
-	asciiName = strings.ToLower(asciiName)
-
-	var relative string
-	switch {
-	case asciiName == zoneName:
-		relative = "@"
-	case strings.HasSuffix(asciiName, "."+zoneName):
-		relative = strings.TrimSuffix(asciiName, "."+zoneName)
-	default:
-		return Record{}, errors.New("API record name is outside the selected zone")
-	}
-
 	recordType := strings.ToUpper(raw.Type)
-	if recordType == "" || recordType != raw.Type {
-		return Record{}, errors.New("API record type must be non-empty uppercase text")
+	if recordType == "" {
+		return Record{}, errors.New("record type is empty")
 	}
-	if raw.TTL < MinTTL || raw.TTL > MaxTTL {
-		return Record{}, fmt.Errorf("API record TTL %d is outside %d..%d", raw.TTL, MinTTL, MaxTTL)
+	if raw.Priority > 65535 {
+		return Record{}, fmt.Errorf("record priority %d exceeds 65535", raw.Priority)
 	}
 
-	value, err := normalizeAPIValue(recordType, raw.Content)
-	if err != nil {
-		return Record{}, fmt.Errorf("invalid %s record value: %w", recordType, err)
+	zoneName := strings.TrimSuffix(zone, ".")
+	fullName := lenientName(strings.TrimSuffix(raw.Name, "."))
+	name, inZone := strings.CutSuffix(fullName, "."+zoneName)
+	if fullName == zoneName {
+		name, inZone = "@", true
+	}
+	if !inZone || name == "" {
+		return Record{}, errors.New("record name is outside the selected zone")
 	}
 
 	record := Record{
 		ID:    string(raw.ID),
 		Zone:  zone,
-		Name:  relative,
-		FQDN:  asciiName + ".",
+		Name:  name,
+		FQDN:  fullName + ".",
 		Type:  recordType,
-		Value: value,
+		Value: apiValue(recordType, raw.Content),
 		TTL:   raw.TTL,
-	}
-	if record.ID == "" {
-		return Record{}, errors.New("API record ID is empty")
-	}
-	if raw.Priority > 65535 {
-		return Record{}, fmt.Errorf("API record priority %d exceeds 65535", raw.Priority)
 	}
 	if recordType == "MX" || raw.Priority != 0 {
 		priority := uint16(raw.Priority)
 		record.Priority = &priority
+	}
+	if recordType == "URL" {
+		record.Redirect = &Redirect{
+			Type:        raw.RedirectType,
+			Append:      raw.RedirectAppend,
+			Title:       raw.RedirectTitle,
+			Description: raw.RedirectDescription,
+			Keywords:    raw.RedirectKeywords,
+			FavIcon:     raw.RedirectFavIcon,
+		}
 	}
 	return record, nil
 }
@@ -197,16 +222,16 @@ func NewRecord(
 	if !IsMutableType(recordType) {
 		return Record{}, errors.New("record type must be A, AAAA, CNAME, TXT, or MX")
 	}
-	if ttl < MinTTL || ttl > MaxTTL {
-		return Record{}, fmt.Errorf("TTL must be between %d and %d", MinTTL, MaxTTL)
+	if err := validateTTL(ttl); err != nil {
+		return Record{}, err
 	}
 	if recordType == "MX" && priority == nil {
 		return Record{}, errors.New("priority is required for MX records")
 	}
 	if recordType != "MX" && priority != nil {
-		return Record{}, errors.New("priority is only valid for MX records")
+		return Record{}, errPriorityType
 	}
-	canonicalValue, err := normalizeValue(recordType, value)
+	canonicalValue, err := inputValue(recordType, value)
 	if err != nil {
 		return Record{}, fmt.Errorf("invalid %s record value: %w", recordType, err)
 	}
@@ -256,7 +281,20 @@ func SortRecords(records []Record) {
 	})
 }
 
-func normalizeValue(recordType, value string) (string, error) {
+var errPriorityType = errors.New("priority is only valid for MX records")
+
+func validateTTL(ttl int) error {
+	if ttl < MinTTL || ttl > MaxTTL {
+		return fmt.Errorf("TTL must be between %d and %d", MinTTL, MaxTTL)
+	}
+	return nil
+}
+
+// inputValue checks a value a person or script wants to write.
+func inputValue(recordType, value string) (string, error) {
+	if !utf8.ValidString(value) {
+		return "", errors.New("value is not valid UTF-8 text")
+	}
 	switch recordType {
 	case "A":
 		address, err := netip.ParseAddr(value)
@@ -266,13 +304,16 @@ func normalizeValue(recordType, value string) (string, error) {
 		return address.String(), nil
 	case "AAAA":
 		address, err := netip.ParseAddr(value)
-		if err != nil || !address.Is6() {
+		if err != nil || !address.Is6() || address.Zone() != "" {
 			return "", errors.New("expected an IPv6 address")
 		}
 		return address.String(), nil
 	case "CNAME", "MX":
 		if value == "" || value != strings.TrimSpace(value) {
 			return "", errors.New("target must be non-empty without surrounding whitespace")
+		}
+		if recordType == "MX" && value == "." {
+			return value, nil
 		}
 		toASCII := idna.Lookup.ToASCII
 		if recordType == "CNAME" {
@@ -288,38 +329,133 @@ func normalizeValue(recordType, value string) (string, error) {
 		}
 		return ascii + ".", nil
 	case "TXT":
-		if strings.ContainsAny(value, "\x00\r\n") {
-			return "", errors.New("TXT content cannot contain NUL or newlines")
-		}
-		return value, nil
+		return value, validateTXT(value)
 	default:
-		if strings.ContainsRune(value, '\x00') {
-			return "", errors.New("record content cannot contain NUL")
-		}
-		return value, nil
+		return "", fmt.Errorf("record type %s cannot be written", recordType)
 	}
 }
 
-func normalizeAPIValue(recordType, value string) (string, error) {
-	canonical, err := normalizeValue(recordType, value)
-	if err == nil {
-		return canonical, nil
+// validateTXT refuses values that INWX accepts but silently stores as
+// something else. INWX drops control characters and surrounding whitespace,
+// removes a quote at either end, and escapes the remaining bare quotes. Only
+// a sequence of quoted strings keeps its quotes.
+func validateTXT(value string) error {
+	switch {
+	case value == "":
+		return errors.New("text must not be empty")
+	case strings.ContainsFunc(value, unicode.IsControl):
+		return errors.New("INWX removes control characters such as line breaks and tabs")
+	case value != strings.TrimSpace(value):
+		return errors.New("INWX removes whitespace at the start and end")
+	case isQuotedSequence(value):
+		return nil
+	case strings.HasPrefix(value, `"`) || strings.HasSuffix(value, `"`):
+		return errors.New("INWX removes quotes at the start and end; pass the text without them")
 	}
-	if recordType != "CNAME" && recordType != "MX" {
+	escaped := false
+	for _, character := range value {
+		if character == '"' && !escaped {
+			return errors.New(`INWX changes quotes inside the text; write them as \"`)
+		}
+		escaped = character == '\\' && !escaped
+	}
+	if escaped {
+		return errors.New(`a backslash starts an escape sequence; write a literal one as \\`)
+	}
+	return nil
+}
+
+// isQuotedSequence reports whether value is two or more quoted strings
+// separated by single spaces, for example "first" "second".
+func isQuotedSequence(value string) bool {
+	parts := 0
+	for {
+		rest, ok := strings.CutPrefix(value, `"`)
+		if !ok {
+			return false
+		}
+		end, escaped := -1, false
+		for index, character := range rest {
+			if character == '"' && !escaped {
+				end = index
+				break
+			}
+			escaped = character == '\\' && !escaped
+		}
+		if end < 0 {
+			return false
+		}
+		parts++
+		value = rest[end+1:]
+		if value == "" {
+			return parts > 1
+		}
+		if value, ok = strings.CutPrefix(value, " "); !ok {
+			return false
+		}
+	}
+}
+
+// apiValue brings values from INWX into the form used for output and
+// comparison. INWX omits the final dot of target names.
+func apiValue(recordType, value string) string {
+	switch recordType {
+	case "A", "AAAA":
+		if address, err := netip.ParseAddr(value); err == nil {
+			return address.String()
+		}
+	case "CNAME", "MX", "NS", "PTR", "ALIAS":
+		return apiTarget(value)
+	case "SRV":
+		index := strings.LastIndexByte(value, ' ') + 1
+		return value[:index] + apiTarget(value[index:])
+	}
+	return value
+}
+
+func apiTarget(value string) string {
+	if value == "" || value == "." || strings.ContainsFunc(value, func(character rune) bool {
+		return unicode.IsSpace(character) || unicode.IsControl(character)
+	}) {
+		return value
+	}
+	return lenientName(strings.TrimSuffix(value, ".")) + "."
+}
+
+// lenientName converts each label to lower-case ASCII and keeps labels that
+// have no valid ASCII form.
+func lenientName(name string) string {
+	labels := strings.Split(name, ".")
+	for index, label := range labels {
+		if ascii, err := asciiRecordName(label); err == nil {
+			label = ascii
+		}
+		labels[index] = strings.ToLower(label)
+	}
+	return strings.Join(labels, ".")
+}
+
+// ownerName checks a record name. A wildcard is valid as the first label.
+func ownerName(name string) (string, error) {
+	if name == "*" {
+		return name, nil
+	}
+	wildcard := ""
+	if rest, ok := strings.CutPrefix(name, "*."); ok {
+		wildcard, name = "*.", rest
+	}
+	if strings.Contains(name, "*") {
+		return "", errors.New("a wildcard must be the first label, as in * or *.sub")
+	}
+	ascii, err := asciiRecordName(name)
+	if err != nil {
 		return "", err
 	}
-	if value == "" || value != strings.TrimSpace(value) {
+	ascii = strings.ToLower(ascii)
+	if err := validateDomain(ascii, true); err != nil {
 		return "", err
 	}
-	target, fallbackErr := asciiRecordName(strings.TrimSuffix(value, "."))
-	if fallbackErr != nil {
-		return "", err
-	}
-	target = strings.ToLower(target)
-	if fallbackErr := validateDomain(target, true); fallbackErr != nil {
-		return "", err
-	}
-	return target + ".", nil
+	return wildcard + ascii, nil
 }
 
 func asciiRecordName(name string) (string, error) {
@@ -347,16 +483,15 @@ func asciiRecordName(name string) (string, error) {
 	return strings.Join(labels, "."), nil
 }
 
+const maxNameLength = 253
+
 func validateDomain(name string, allowUnderscore bool) error {
-	if name == "" || len(name) > 253 {
+	if name == "" || len(name) > maxNameLength {
 		return errors.New("domain length must be 1..253 bytes")
 	}
 	for _, label := range strings.Split(name, ".") {
 		if label == "" || len(label) > 63 {
 			return errors.New("domain labels must be 1..63 bytes")
-		}
-		if label == "*" {
-			return errors.New("wildcard names are not supported")
 		}
 		if strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
 			return errors.New("domain labels cannot start or end with a hyphen")

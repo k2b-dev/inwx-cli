@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode/utf8"
 )
 
 const maxCredentialSize = 64 << 10
@@ -71,6 +72,10 @@ func LoadCredentials(lookup LookupEnv) (Credentials, error) {
 	}
 	if password == "" {
 		return Credentials{}, errors.New("INWX_PASSWORD or INWX_PASSWORD_FILE is required")
+	}
+	// JSON would silently replace invalid bytes and the login would fail.
+	if !utf8.ValidString(username) || !utf8.ValidString(password) {
+		return Credentials{}, errors.New("INWX_USERNAME and INWX_PASSWORD must be valid UTF-8 text")
 	}
 
 	return Credentials{
