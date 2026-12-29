@@ -9,9 +9,11 @@ every write a separate preview-and-apply operation.
 > by, maintained by, or supported by INWX GmbH. For official INWX services and
 > support, visit [inwx.com](https://www.inwx.com/).
 
-Version 0.1 manages individual `A`, `AAAA`, `CNAME`, `TXT`, and `MX` records
-under `inwx dns`. It does not register or transfer domains, manage contacts or
-payments, or change NS, SOA, or DNSSEC settings.
+It manages individual `A`, `AAAA`, `CNAME`, `TXT`, and `MX` records under
+`inwx dns`. It also exports complete zones, compares them with an earlier
+export, and restores missing records. It does not register or transfer domains,
+create zones, manage contacts or payments, or change NS, SOA, or DNSSEC
+settings.
 
 ## Install
 
@@ -25,10 +27,10 @@ Install the latest stable release:
 curl -fsSL https://raw.githubusercontent.com/k2b-dev/inwx-cli/main/scripts/install.sh | sh
 ```
 
-To pin both the installer and binary to v0.1.1:
+To pin both the installer and binary to v0.2.0:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/k2b-dev/inwx-cli/v0.1.1/scripts/install.sh | sh -s -- --version=v0.1.1
+curl -fsSL https://raw.githubusercontent.com/k2b-dev/inwx-cli/v0.2.0/scripts/install.sh | sh -s -- --version=v0.2.0
 ```
 
 The installer verifies the release workflow identity, signature, checksum, and
@@ -133,8 +135,8 @@ inwx --json --environment ote dns records list example.com \
   --type A --name www
 ```
 
-The JSON schema is versioned as `inwx.cli/v1`. Existing provider-managed records
-such as NS and SOA are visible but cannot be changed by v0.1.
+The JSON schema is versioned as `inwx.cli/v1`. The type filter accepts every
+record type. Records such as NS, SOA, or SRV are visible but cannot be changed.
 
 ## Change one DNS record safely
 
@@ -181,9 +183,19 @@ These are previews too. Review each diff, then repeat only the intended command
 with its fresh `--expect` token and `--apply`. Names and values never select a
 destructive target.
 
+An update sends only the fields you name. All other fields stay as they are.
+
+To create a wildcard record, quote the name so that your shell does not expand
+it:
+
+```sh
+inwx --environment ote dns records create example.com \
+  --type A --name '*.apps' --value 192.0.2.10
+```
+
 CNAME targets accept ASCII underscore labels, such as
-`192_0_2_43.rz.example.com`. Create and update commands normalize these
-targets just like record reads. MX targets retain hostname validation.
+`192_0_2_43.rz.example.com`. MX targets must be hostnames. Use the MX target `.`
+for a name that accepts no mail.
 
 For TXT values or other data that should not appear in process arguments, use
 `--value-file` or `--value-stdin`:
@@ -198,6 +210,34 @@ appropriately. API verification confirms the INWX account state; it does not
 claim that DNS caches have already expired. See the complete
 [safe mutation workflow](docs-site/docs/en/dns-mutations.md).
 
+## Export, compare, and restore zones
+
+Export one or more zones, or every zone in the account, with a single login:
+
+```sh
+inwx --environment ote dns export --all > zones.json
+```
+
+Later, show what has changed since then. The command exits 1 when it finds a
+difference:
+
+```sh
+inwx --environment ote dns diff zones.json
+```
+
+Preview which missing records a restore would create, then repeat the command
+with the token:
+
+```sh
+inwx --environment ote dns restore zones.json example.com
+inwx --environment ote dns restore zones.json example.com \
+  --expect '<token-from-preview>' --apply
+```
+
+Restore never changes or deletes a record. It lists types that it cannot create,
+such as SRV or CAA. See [export and restore](docs-site/docs/en/export-and-restore.md)
+for the steps to move a zone to another account.
+
 ## Command overview
 
 ```text
@@ -208,6 +248,9 @@ inwx dns records list <zone>
 inwx dns records create <zone> ...
 inwx dns records update <zone> --id <id> ...
 inwx dns records delete <zone> --id <id> ...
+inwx dns export <zone>... | --all
+inwx dns diff <file> [<zone>...]
+inwx dns restore <file> <zone> ...
 ```
 
 Global flags must precede the command:
@@ -222,6 +265,7 @@ Global flags must precede the command:
 Run `inwx --help` or a command with `--help` for the exact current syntax.
 Detailed guides cover [environment selection](docs-site/docs/en/environments.md),
 [DNS reads](docs-site/docs/en/dns-read.md),
+[export and restore](docs-site/docs/en/export-and-restore.md),
 [JSON and exit codes](docs-site/docs/en/json-and-exit-codes.md), and
 [troubleshooting](docs-site/docs/en/troubleshooting.md).
 
@@ -239,4 +283,4 @@ go test -race ./...
 Installer tests use local HTTP fakes. Real integration tests run only against
 INWX OT&E and require an existing disposable OT&E zone; automated tests never
 mutate production. Architecture and contributor-level behavior are documented
-in [docs/architecture-v0.1.md](docs/architecture-v0.1.md).
+in [docs/architecture-v0.2.md](docs/architecture-v0.2.md).

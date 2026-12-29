@@ -1,6 +1,6 @@
 ---
 name: inwx
-description: Safely inspect INWX accounts and manage individual INWX DNS records with the inwx CLI. Use this skill whenever a user asks about INWX authentication, zones, DNS records, OT&E, or an INWX DNS change, even if they do not name the CLI. It enforces exact-ID targeting, preview and explicit authorization before apply, drift handling, secret-safe credential injection, API re-read, and authoritative DNS verification.
+description: Safely inspect INWX accounts, manage individual INWX DNS records, and export, compare, or restore zones with the inwx CLI. Use this skill whenever a user asks about INWX authentication, zones, DNS records, DNS backups, moving a zone to another INWX account, OT&E, or an INWX DNS change, even if they do not name the CLI. It enforces exact-ID targeting, preview and explicit authorization before apply, drift handling, secret-safe credential injection, API re-read, and authoritative DNS verification.
 compatibility: Requires the inwx CLI and external INWX credentials supplied through environment or _FILE variables.
 ---
 
@@ -41,6 +41,11 @@ If execution or network access is unavailable, say so and provide the exact
 read-only commands that would be run; do not omit the command plan or imply
 that an inventory was observed.
 
+To save or compare whole zones, use `dns export` and `dns diff` instead of a loop
+over `dns records list`. Both only read. `dns diff` exits 1 when it finds
+differences; that is a result, not a failure. Keep an export outside the
+repository, because it contains every record value.
+
 ## Authorize one exact change
 
 Before a mutation, explain a deterministic proposed diff containing:
@@ -59,8 +64,9 @@ For delete, the user must select one exact provider ID and authorize its exact
 complete before state. Never infer which matching record is stale from its
 name, value, TTL, age, order, or apparent purpose.
 
-`NS`, `SOA`, and DNSSEC mutation are unsupported in v0.1. Refuse them without
-inventing another command or API call. Do not add registrar, domain, or account
+The CLI changes only `A`, `AAAA`, `CNAME`, `TXT`, and `MX` records. `NS`, `SOA`,
+DNSSEC, and other mutations are unsupported. Refuse them without inventing
+another command or API call. Do not add registrar, domain, or account
 operations.
 
 ## Preview and apply
@@ -80,9 +86,29 @@ precondition conflict: re-read the complete zone with `--json`, identify the
 exact provider ID, explain the new state, and obtain renewed authorization if
 the diff changed. Never bypass the token or retry a mutation blindly.
 
+Quote wildcard names such as `'*.apps'` so that the shell does not expand them.
+Pass TXT values without surrounding quotes. If the CLI refuses a value, do not
+work around it: INWX would store something else. Tell the user the reason.
+
 For transient TXT or other sensitive DNS values, use `--value-file` or
 `--value-stdin`; never place the value in process arguments. The exact preview
 still contains the value, so treat captured stdout as sensitive.
+
+## Restore missing records
+
+`dns restore <file> <zone>` creates several records, so it needs its own explicit
+authorization:
+
+1. Confirm which account, environment, zone, and export file are meant.
+2. Run the preview. Show the user every record in `create`, and name the records
+   in `skipped`, `changed`, and `extra` that restore will not touch.
+3. Obtain authorization for exactly this list. A general wish such as "restore
+   the zone" is not enough.
+4. Repeat the command with the fresh `--expect <token> --apply`.
+
+Restore never changes or deletes records. Do not add updates or deletes to reach
+an identical zone unless the user authorizes each one. If restore stops, read
+`error.details.records`, report each outcome, and start again with a new preview.
 
 ## Verify
 
@@ -96,6 +122,7 @@ still contains the value, so treat captured stdout as sensitive.
    propagation uncertainty. Never claim unrelated records were validated or
    changed.
 
-If the CLI reports exit 6 or an uncertain mutation result, stop. Re-read state
-before proposing any recovery, and never submit a second write merely because
-the first response was lost.
+Exit 6 means that the outcome of the write is unknown or could not be verified.
+Stop and re-read state before proposing any recovery. Never submit a second write
+merely because the first response was lost. After an interruption with exit 130,
+read the message: it says whether a change was applied.

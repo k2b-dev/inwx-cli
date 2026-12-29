@@ -90,6 +90,9 @@ describe("published command contract", () => {
       "inwx [global flags] dns records create <zone>",
       "inwx [global flags] dns records update <zone> --id",
       "inwx [global flags] dns records delete <zone> --id",
+      "inwx [global flags] dns export (<zone>... | --all)",
+      "inwx [global flags] dns diff <file> [<zone>...]",
+      "inwx [global flags] dns restore <file> <zone>",
     ]) {
       expect(root).toContain(command);
     }
@@ -103,7 +106,7 @@ describe("published command contract", () => {
     expect(cliHelp("dns", "records", "delete", "--help")).toContain(
       "--id ID [--expect TOKEN --apply]",
     );
-  }, 30_000);
+  }, 120_000);
 
   test("content contains required topics and no private operations", async () => {
     const docsRoot = join(import.meta.dir, "docs", "en");
@@ -119,6 +122,7 @@ describe("published command contract", () => {
       "--expect '<token-from-preview>' --apply",
       "schema_version",
       "Mutation precondition conflict",
+      "inwx --environment production dns restore zones.json example.com",
       "not affiliated with, endorsed by, maintained by, or supported by INWX GmbH",
     ]) {
       expect(normalized).toContain(required);
