@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"strconv"
@@ -62,6 +63,8 @@ func (err *APIError) Error() string {
 	return message
 }
 
+// AuthError means that INWX refused the credentials or that they cannot be
+// used. Outages during login are not authentication errors.
 type AuthError struct {
 	Err error
 }
@@ -153,7 +156,7 @@ func (client *Client) Login(ctx context.Context) error {
 		"user": client.username,
 		"pass": client.password,
 	}, &data, true); err != nil {
-		return &AuthError{Err: err}
+		return loginError(err)
 	}
 
 	switch data.TFA {
@@ -171,9 +174,17 @@ func (client *Client) Login(ctx context.Context) error {
 	if err := client.call(ctx, "account.unlock", map[string]string{
 		"tan": code,
 	}, nil, true); err != nil {
-		return &AuthError{Err: redactError(err, code)}
+		return loginError(redactError(err, code))
 	}
 	return nil
+}
+
+func loginError(err error) error {
+	var api *APIError
+	if errors.As(err, &api) {
+		return &AuthError{Err: err}
+	}
+	return fmt.Errorf("INWX login: %w", err)
 }
 
 func (client *Client) Logout(ctx context.Context) error {
@@ -213,9 +224,9 @@ func (client *Client) ListZones(ctx context.Context) ([]Zone, error) {
 		}
 
 		for _, item := range data.Domains {
-			zone, err := dns.NormalizeZone(strings.TrimSpace(item.Domain))
+			zone, err := dns.ZoneFromAPI(item.Domain)
 			if err != nil {
-				return nil, fmt.Errorf("normalize INWX zone %q: %w", item.Domain, err)
+				return nil, fmt.Errorf("INWX zone %q: %w", item.Domain, err)
 			}
 			if _, exists := seen[zone]; exists {
 				return nil, fmt.Errorf("INWX returned duplicate zone %q", zone)
@@ -259,7 +270,7 @@ func (client *Client) ListRecords(ctx context.Context, zone string) ([]dns.Recor
 	for _, raw := range data.Records {
 		record, err := dns.FromAPI(zone, raw)
 		if err != nil {
-			return nil, fmt.Errorf("normalize INWX record: %w", err)
+			return nil, fmt.Errorf("INWX record %q (%q, type %q): %w", raw.ID, raw.Name, raw.Type, err)
 		}
 		if _, exists := seen[record.ID]; exists {
 			return nil, fmt.Errorf("INWX returned duplicate record ID %q", record.ID)
@@ -275,7 +286,9 @@ func (client *Client) CreateRecord(ctx context.Context, record dns.Record) (stri
 	var data struct {
 		ID dns.StringID `json:"id"`
 	}
-	if err := client.call(ctx, "nameserver.createRecord", recordParams(record, true), &data, false); err != nil {
+	params := recordParams(record)
+	params["domain"] = strings.TrimSuffix(record.Zone, ".")
+	if err := client.call(ctx, "nameserver.createRecord", params, &data, false); err != nil {
 		return "", err
 	}
 	if data.ID == "" {
@@ -284,12 +297,19 @@ func (client *Client) CreateRecord(ctx context.Context, record dns.Record) (stri
 	return string(data.ID), nil
 }
 
-func (client *Client) UpdateRecord(ctx context.Context, record dns.Record) error {
-	id, err := apiRecordID(record.ID)
+// UpdateRecord sends only the fields that differ. INWX keeps the others, so an
+// existing value that INWX would refuse or rewrite today stays untouched.
+func (client *Client) UpdateRecord(ctx context.Context, before, after dns.Record) error {
+	id, err := apiRecordID(after.ID)
 	if err != nil {
 		return err
 	}
-	params := recordParams(record, false)
+	previous, params := recordParams(before), recordParams(after)
+	for field, value := range params {
+		if previous[field] == value {
+			delete(params, field)
+		}
+	}
 	params["id"] = id
 	return client.call(ctx, "nameserver.updateRecord", params, nil, false)
 }
@@ -302,26 +322,22 @@ func (client *Client) DeleteRecord(ctx context.Context, id string) error {
 	return client.call(ctx, "nameserver.deleteRecord", map[string]uint64{"id": apiID}, nil, false)
 }
 
-func recordParams(record dns.Record, includeDomain bool) map[string]any {
+func recordParams(record dns.Record) map[string]any {
 	content := record.Value
-	if record.Type == "CNAME" || record.Type == "MX" {
+	if (record.Type == "CNAME" || record.Type == "MX") && content != "." {
 		content = strings.TrimSuffix(content, ".")
 	}
 	priority := uint16(0)
 	if record.Priority != nil {
 		priority = *record.Priority
 	}
-	params := map[string]any{
+	return map[string]any{
 		"name":    strings.TrimSuffix(record.FQDN, "."),
 		"type":    record.Type,
 		"content": content,
 		"ttl":     record.TTL,
 		"prio":    priority,
 	}
-	if includeDomain {
-		params["domain"] = strings.TrimSuffix(record.Zone, ".")
-	}
-	return params
 }
 
 func apiRecordID(id string) (uint64, error) {
@@ -377,6 +393,10 @@ func (client *Client) call(
 		delay := retryDelay(attempt)
 		if retryAfter > delay {
 			delay = retryAfter
+		}
+		// Waiting past the deadline would replace the real cause with a timeout.
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
+			return err
 		}
 		if err := client.sleep(ctx, delay); err != nil {
 			return err
@@ -449,6 +469,23 @@ func (client *Client) do(
 	return envelope, 0, nil
 }
 
+// Rejected reports whether a failed write certainly had no effect: INWX
+// refused it, or the connection was never established. After any other error
+// the write may have happened.
+func Rejected(err error) bool {
+	var api *APIError
+	if errors.As(err, &api) {
+		return true
+	}
+	var status *httpStatusError
+	if errors.As(err, &status) {
+		return status.Status >= 400 && status.Status < 500 &&
+			status.Status != http.StatusRequestTimeout
+	}
+	var network *net.OpError
+	return errors.As(err, &network) && network.Op == "dial"
+}
+
 func isRetryable(err error) bool {
 	var status *httpStatusError
 	if errors.As(err, &status) {
@@ -477,12 +514,14 @@ func retryDelay(attempt int) time.Duration {
 	}
 }
 
+// parseRetryAfter supports the integer form. Longer waits than a day only
+// need to exceed every possible deadline.
 func parseRetryAfter(value string) time.Duration {
-	seconds, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || seconds < 0 || seconds > 300 {
+	seconds, err := strconv.ParseUint(value, 10, 64)
+	if err != nil {
 		return 0
 	}
-	return time.Duration(seconds) * time.Second
+	return time.Duration(min(seconds, 24*60*60)) * time.Second
 }
 
 func redactError(err error, secret string) error {
@@ -492,6 +531,9 @@ func redactError(err error, secret string) error {
 		copy.Message = strings.ReplaceAll(copy.Message, secret, "[REDACTED]")
 		copy.Reason = strings.ReplaceAll(copy.Reason, secret, "[REDACTED]")
 		return &copy
+	}
+	if !strings.Contains(err.Error(), secret) {
+		return err
 	}
 	return errors.New(strings.ReplaceAll(err.Error(), secret, "[REDACTED]"))
 }

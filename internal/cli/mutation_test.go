@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -29,12 +32,21 @@ type mutationServer struct {
 	mutations          int
 	loseCreateResponse bool
 	skipCreate         bool
+	zones              []string
+	calls              map[string]int
+	// intercept may answer a call instead of the server. It runs without the
+	// lock, so it can block.
+	intercept func(method string, writer http.ResponseWriter, request *http.Request) bool
+	// after runs once the state has changed and before the response is sent.
+	after func(method string, request *http.Request)
 }
 
 func newMutationServer(t *testing.T) *mutationServer {
 	state := &mutationServer{
 		t:      t,
 		nextID: 100,
+		zones:  []string{"example.test"},
+		calls:  make(map[string]int),
 		records: []mutableRecord{{
 			ID: "1", Name: "keep.example.test", Type: "TXT", Content: "unchanged", TTL: 3600,
 		}},
@@ -43,9 +55,13 @@ func newMutationServer(t *testing.T) *mutationServer {
 	return state
 }
 
-func (state *mutationServer) handle(writer http.ResponseWriter, request *http.Request) {
+func (state *mutationServer) count(method string) int {
 	state.mutex.Lock()
 	defer state.mutex.Unlock()
+	return state.calls[method]
+}
+
+func (state *mutationServer) handle(writer http.ResponseWriter, request *http.Request) {
 	var call struct {
 		Method string         `json:"method"`
 		Params map[string]any `json:"params"`
@@ -54,14 +70,49 @@ func (state *mutationServer) handle(writer http.ResponseWriter, request *http.Re
 		state.t.Error(err)
 		return
 	}
-	switch call.Method {
+	// The server notices a closed connection only after the whole body is read.
+	_, _ = io.Copy(io.Discard, request.Body)
+	state.mutex.Lock()
+	state.calls[call.Method]++
+	intercept, after := state.intercept, state.after
+	state.mutex.Unlock()
+	if intercept != nil && intercept(call.Method, writer, request) {
+		return
+	}
+	response := httptest.NewRecorder()
+	state.apply(call.Method, call.Params, response)
+	if after != nil {
+		after(call.Method, request)
+	}
+	writer.WriteHeader(response.Code)
+	_, _ = writer.Write(response.Body.Bytes())
+}
+
+func (state *mutationServer) apply(method string, params map[string]any, writer http.ResponseWriter) {
+	state.mutex.Lock()
+	defer state.mutex.Unlock()
+	switch method {
+	case "nameserver.list":
+		domains := make([]map[string]any, 0, len(state.zones))
+		for _, zone := range state.zones {
+			domains = append(domains, map[string]any{"domain": zone, "type": "MASTER"})
+		}
+		writeCLIEnvelope(state.t, writer, map[string]any{"count": len(domains), "domains": domains})
 	case "account.login":
 		writeCLIEnvelope(state.t, writer, map[string]string{"tfa": "0"})
 	case "account.logout":
 		writeCLIEnvelope(state.t, writer, struct{}{})
 	case "nameserver.info":
+		zone := params["domain"].(string)
+		if !slices.Contains(state.zones, zone) {
+			writeCLIError(state.t, writer, 2303, "Object does not exist")
+			return
+		}
 		raw := make([]map[string]any, 0, len(state.records))
 		for _, record := range state.records {
+			if record.Name != zone && !strings.HasSuffix(record.Name, "."+zone) {
+				continue
+			}
 			raw = append(raw, map[string]any{
 				"id": record.ID, "name": record.Name, "type": record.Type,
 				"content": record.Content, "ttl": record.TTL, "prio": record.Prio,
@@ -72,7 +123,7 @@ func (state *mutationServer) handle(writer http.ResponseWriter, request *http.Re
 		state.nextID++
 		id := strconv.Itoa(state.nextID)
 		if !state.skipCreate {
-			state.records = append(state.records, mutableFromParams(id, call.Params))
+			state.records = append(state.records, mutableFromParams(id, params))
 		}
 		state.mutations++
 		if state.loseCreateResponse {
@@ -81,16 +132,16 @@ func (state *mutationServer) handle(writer http.ResponseWriter, request *http.Re
 		}
 		writeCLIEnvelope(state.t, writer, map[string]string{"id": id})
 	case "nameserver.updateRecord":
-		id := strconv.Itoa(int(call.Params["id"].(float64)))
+		id := strconv.Itoa(int(params["id"].(float64)))
 		for index := range state.records {
 			if state.records[index].ID == id {
-				state.records[index] = mutableFromParams(id, call.Params)
+				state.records[index].merge(params)
 			}
 		}
 		state.mutations++
 		writeCLIEnvelope(state.t, writer, struct{}{})
 	case "nameserver.deleteRecord":
-		id := strconv.Itoa(int(call.Params["id"].(float64)))
+		id := strconv.Itoa(int(params["id"].(float64)))
 		filtered := state.records[:0]
 		for _, record := range state.records {
 			if record.ID != id {
@@ -101,7 +152,30 @@ func (state *mutationServer) handle(writer http.ResponseWriter, request *http.Re
 		state.mutations++
 		writeCLIEnvelope(state.t, writer, struct{}{})
 	default:
-		state.t.Errorf("unexpected method %q", call.Method)
+		state.t.Errorf("unexpected method %q", method)
+	}
+}
+
+// merge keeps omitted fields, as INWX does.
+func (record *mutableRecord) merge(params map[string]any) {
+	if name, ok := params["name"]; ok {
+		record.Name = name.(string)
+	}
+	if content, ok := params["content"]; ok {
+		record.Content = content.(string)
+	}
+	if ttl, ok := params["ttl"]; ok {
+		record.TTL = int(ttl.(float64))
+	}
+	if priority, ok := params["prio"]; ok {
+		record.Prio = int(priority.(float64))
+	}
+}
+
+func writeCLIError(t *testing.T, writer http.ResponseWriter, code int, message string) {
+	t.Helper()
+	if err := json.NewEncoder(writer).Encode(map[string]any{"code": code, "msg": message}); err != nil {
+		t.Error(err)
 	}
 }
 

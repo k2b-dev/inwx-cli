@@ -7,11 +7,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/k2b-dev/inwx-cli/internal/dns"
 )
 
 const schemaVersion = "inwx.cli/v1"
+
+// Target names what a token is bound to. The account never appears in
+// output; it only keeps a preview from being applied to another account.
+type Target struct {
+	Environment string
+	Account     string
+}
 
 type Plan struct {
 	Operation string      `json:"operation"`
@@ -28,46 +36,39 @@ type ConflictError struct {
 
 func (err *ConflictError) Error() string { return err.Message }
 
-func Create(environment string, records []dns.Record, requested dns.Record) (Plan, error) {
+func Create(target Target, records []dns.Record, requested dns.Record) (Plan, error) {
 	if requested.ID != "" {
 		return Plan{}, errors.New("new record must not have an ID")
 	}
 	relevant := ownerRecords(records, requested.Name, "")
-	for _, current := range relevant {
-		if sameRecordState(current, requested, false) {
-			return Plan{}, &ConflictError{Message: "an identical record already exists"}
-		}
-		if current.Type == "CNAME" || requested.Type == "CNAME" {
-			return Plan{}, &ConflictError{Message: "CNAME records cannot coexist with another record at the same name"}
-		}
+	if err := ownerConflict(relevant, requested); err != nil {
+		return Plan{}, err
 	}
 	plan := Plan{Operation: "create", Zone: requested.Zone, After: recordPointer(requested)}
-	plan.Expect = token(environment, plan, relevant)
+	plan.Expect = token(target, plan, relevant)
 	return plan, nil
 }
 
 func Update(
-	environment string,
+	target Target,
 	records []dns.Record,
 	id string,
-	requested dns.Record,
+	changes dns.Changes,
 ) (Plan, error) {
 	current, err := exactRecord(records, id)
 	if err != nil {
 		return Plan{}, err
 	}
 	if !dns.IsMutableType(current.Type) {
-		return Plan{}, &ConflictError{Message: fmt.Sprintf("record type %s is not mutable in v0.1", current.Type)}
+		return Plan{}, protectedType(current.Type)
 	}
-	if current.Type != requested.Type || current.ID != requested.ID || current.Zone != requested.Zone {
-		return Plan{}, errors.New("updated record identity does not match current record")
+	requested, err := changes.Apply(current)
+	if err != nil {
+		return Plan{}, err
 	}
-	for _, other := range ownerRecords(records, requested.Name, current.ID) {
-		if sameRecordState(other, requested, false) {
-			return Plan{}, &ConflictError{Message: "the update would duplicate an existing record"}
-		}
-		if other.Type == "CNAME" || requested.Type == "CNAME" {
-			return Plan{}, &ConflictError{Message: "CNAME records cannot coexist with another record at the same name"}
+	if requested.Name != current.Name || requested.Value != current.Value {
+		if err := ownerConflict(ownerRecords(records, requested.Name, current.ID), requested); err != nil {
+			return Plan{}, err
 		}
 	}
 	plan := Plan{
@@ -77,11 +78,11 @@ func Update(
 		After:     recordPointer(requested),
 		Noop:      sameRecordState(current, requested, true),
 	}
-	plan.Expect = token(environment, plan, []dns.Record{current})
+	plan.Expect = token(target, plan, []dns.Record{current})
 	return plan, nil
 }
 
-func Delete(environment string, records []dns.Record, zone string, id string) (Plan, error) {
+func Delete(target Target, records []dns.Record, zone string, id string) (Plan, error) {
 	current, err := exactRecord(records, id)
 	if err != nil {
 		return Plan{}, err
@@ -90,14 +91,14 @@ func Delete(environment string, records []dns.Record, zone string, id string) (P
 		return Plan{}, &ConflictError{Message: "record ID is outside the selected zone"}
 	}
 	if !dns.IsMutableType(current.Type) {
-		return Plan{}, &ConflictError{Message: fmt.Sprintf("record type %s is protected in v0.1", current.Type)}
+		return Plan{}, protectedType(current.Type)
 	}
 	plan := Plan{
 		Operation: "delete",
 		Zone:      zone,
 		Before:    recordPointer(current),
 	}
-	plan.Expect = token(environment, plan, []dns.Record{current})
+	plan.Expect = token(target, plan, []dns.Record{current})
 	return plan, nil
 }
 
@@ -143,10 +144,34 @@ func VerifyDelete(records []dns.Record, id string) bool {
 	return errors.As(err, &conflict) && conflict.Message == "record ID does not exist"
 }
 
+func protectedType(recordType string) error {
+	return &ConflictError{Message: fmt.Sprintf(
+		"record type %s is protected; only A, AAAA, CNAME, TXT, and MX can be changed", recordType,
+	)}
+}
+
+// ownerConflict applies the rules INWX enforces for one name, plus CNAME
+// exclusivity, which INWX does not enforce. INWX allows a name, type, and
+// value only once, whatever the TTL or priority, and ignores case.
+func ownerConflict(owner []dns.Record, requested dns.Record) error {
+	for _, current := range owner {
+		if current.Type == requested.Type && strings.EqualFold(current.Value, requested.Value) {
+			return &ConflictError{Message: fmt.Sprintf(
+				"record %s already has this name, type, and value", current.ID,
+			)}
+		}
+		if current.Type == "CNAME" || requested.Type == "CNAME" {
+			return &ConflictError{Message: "CNAME records cannot coexist with another record at the same name"}
+		}
+	}
+	return nil
+}
+
 func ownerRecords(records []dns.Record, name, excludeID string) []dns.Record {
 	relevant := make([]dns.Record, 0)
 	for _, record := range records {
-		if record.Name == name && record.ID != excludeID {
+		excluded := excludeID != "" && record.ID == excludeID
+		if record.Name == name && !excluded {
 			relevant = append(relevant, record)
 		}
 	}
@@ -192,15 +217,19 @@ func equalPriority(left, right *uint16) bool {
 		left != nil && right != nil && *left == *right
 }
 
-func token(environment string, plan Plan, relevant []dns.Record) string {
+func token(target Target, plan Plan, relevant []dns.Record) string {
+	return tokenOver(target, plan.Zone, plan.Operation, relevant, plan.After)
+}
+
+func tokenOver(target Target, zone, operation string, relevant []dns.Record, requested any) string {
 	relevant = append([]dns.Record(nil), relevant...)
 	dns.SortRecords(relevant)
 	currentJSON, _ := json.Marshal(relevant)
-	requestedJSON, _ := json.Marshal(plan.After)
-	sum := sha256.Sum256([]byte(
-		schemaVersion + "\x00" + environment + "\x00" + plan.Zone + "\x00" +
-			plan.Operation + "\x00" + string(currentJSON) + "\x00" + string(requestedJSON),
-	))
+	requestedJSON, _ := json.Marshal(requested)
+	sum := sha256.Sum256([]byte(strings.Join([]string{
+		schemaVersion, target.Environment, target.Account, zone, operation,
+		string(currentJSON), string(requestedJSON),
+	}, "\x00")))
 	return hex.EncodeToString(sum[:])
 }
 

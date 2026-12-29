@@ -7,18 +7,20 @@ import (
 	"github.com/k2b-dev/inwx-cli/internal/dns"
 )
 
+var ote = Target{Environment: "ote", Account: "operator"}
+
 func TestCreateConflictsAndToken(t *testing.T) {
 	t.Parallel()
 	current := record("1", "www", "A", "192.0.2.1")
 	requested := record("", "www", "A", "192.0.2.2")
-	plan, err := Create("ote", []dns.Record{current}, requested)
+	plan, err := Create(ote, []dns.Record{current}, requested)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if plan.Expect == "" || plan.Before != nil || plan.After == nil {
 		t.Fatalf("unexpected plan %#v", plan)
 	}
-	reordered, err := Create("ote", []dns.Record{current}, requested)
+	reordered, err := Create(ote, []dns.Record{current}, requested)
 	if err != nil || reordered.Expect != plan.Expect {
 		t.Fatal("expect token is not deterministic")
 	}
@@ -27,7 +29,7 @@ func TestCreateConflictsAndToken(t *testing.T) {
 		record("2", "www", "A", "192.0.2.2"),
 		record("3", "www", "CNAME", "target.example."),
 	} {
-		_, err := Create("ote", []dns.Record{conflicting}, requested)
+		_, err := Create(ote, []dns.Record{conflicting}, requested)
 		var conflict *ConflictError
 		if !errors.As(err, &conflict) {
 			t.Fatalf("expected conflict for %#v, got %v", conflicting, err)
@@ -38,7 +40,7 @@ func TestCreateConflictsAndToken(t *testing.T) {
 func TestExactUpdateDeleteAndNoop(t *testing.T) {
 	t.Parallel()
 	current := record("7", "www", "A", "192.0.2.1")
-	plan, err := Update("ote", []dns.Record{current}, "7", current)
+	plan, err := Update(ote, []dns.Record{current}, "7", dns.Changes{})
 	if err != nil || !plan.Noop {
 		t.Fatalf("unexpected noop plan %#v err=%v", plan, err)
 	}
@@ -47,7 +49,7 @@ func TestExactUpdateDeleteAndNoop(t *testing.T) {
 	}
 
 	for _, records := range [][]dns.Record{{}, {current, current}} {
-		_, err := Delete("ote", records, current.Zone, "7")
+		_, err := Delete(ote, records, current.Zone, "7")
 		var conflict *ConflictError
 		if !errors.As(err, &conflict) {
 			t.Fatalf("expected exact ID conflict, got %v", err)
@@ -55,9 +57,7 @@ func TestExactUpdateDeleteAndNoop(t *testing.T) {
 	}
 
 	duplicate := record("8", "www", "A", "192.0.2.2")
-	requested := duplicate
-	requested.ID = current.ID
-	if _, err := Update("ote", []dns.Record{current, duplicate}, current.ID, requested); err == nil {
+	if _, err := Update(ote, []dns.Record{current, duplicate}, current.ID, dns.Changes{Value: &duplicate.Value}); err == nil {
 		t.Fatal("update accepted a duplicate record")
 	}
 }
@@ -65,7 +65,7 @@ func TestExactUpdateDeleteAndNoop(t *testing.T) {
 func TestProtectedAndVerification(t *testing.T) {
 	t.Parallel()
 	protected := record("9", "@", "NS", "ns.example.")
-	if _, err := Delete("ote", []dns.Record{protected}, protected.Zone, "9"); err == nil {
+	if _, err := Delete(ote, []dns.Record{protected}, protected.Zone, "9"); err == nil {
 		t.Fatal("expected protected record error")
 	}
 

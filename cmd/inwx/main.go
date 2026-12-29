@@ -17,6 +17,9 @@ var (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	// After the first Ctrl+C a write is still checked. A second one ends the
+	// process immediately.
+	context.AfterFunc(ctx, stop)
 
 	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, cli.Options{
 		Version: version,
