@@ -341,3 +341,35 @@ func TestNullMailServer(t *testing.T) {
 		t.Fatal("accepted the root as CNAME target")
 	}
 }
+
+func TestRecreateAcceptsStoredFormsOnly(t *testing.T) {
+	t.Parallel()
+	priority := uint16(10)
+	base := Record{ID: "7", Zone: "example.test.", Name: "www", FQDN: "www.example.test.", TTL: 300}
+	with := func(recordType, value string, priority *uint16) Record {
+		record := base
+		record.Type, record.Value, record.Priority = recordType, value, priority
+		return record
+	}
+	for _, record := range []Record{
+		with("A", "192.0.2.1", nil), with("CNAME", "a_b.example.com.", nil),
+		with("MX", "mail_host.example.com.", &priority), with("MX", ".", &priority), with("TXT", "text", nil),
+	} {
+		created, err := Recreate(record)
+		if err != nil || created.ID != "" || created.Value != record.Value {
+			t.Errorf("%s %q: got %#v, err=%v", record.Type, record.Value, created, err)
+		}
+	}
+	lowTTL, badName := with("A", "192.0.2.1", nil), with("A", "192.0.2.1", nil)
+	lowTTL.TTL = 60
+	badName.Name, badName.FQDN = "foo.*", "foo.*.example.test."
+	for _, record := range []Record{
+		lowTTL, badName, with("NS", "ns.example.com.", nil), with("A", "bad", nil),
+		with("A", "192.0.2.1", &priority), with("MX", "mail.example.com.", nil),
+		with("MX", "mail.example.com", &priority), with("CNAME", "two words", nil), with("TXT", `a \"b\`, nil),
+	} {
+		if created, err := Recreate(record); err == nil {
+			t.Errorf("accepted %#v", created)
+		}
+	}
+}

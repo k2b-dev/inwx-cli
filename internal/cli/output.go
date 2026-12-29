@@ -22,6 +22,9 @@ const (
 	usageCreate      = "dns records create <zone> --type TYPE --name NAME (--value VALUE | --value-file PATH | --value-stdin) [--ttl SECONDS] [--priority NUMBER] [--expect TOKEN --apply]"
 	usageUpdate      = "dns records update <zone> --id ID [--name NAME] [--value VALUE | --value-file PATH | --value-stdin] [--ttl SECONDS] [--priority NUMBER] [--expect TOKEN --apply]"
 	usageDelete      = "dns records delete <zone> --id ID [--expect TOKEN --apply]"
+	usageExport      = "dns export (<zone>... | --all)"
+	usageDiff        = "dns diff <file> [<zone>...]"
+	usageRestore     = "dns restore <file> <zone> [--expect TOKEN --apply]"
 )
 
 func (run *invocation) usage(commands ...string) {
@@ -168,7 +171,7 @@ var commandNames = []string{
 	"help", "version", "auth check", "auth",
 	"dns zones list", "dns zones",
 	"dns records list", "dns records create", "dns records update", "dns records delete", "dns records",
-	"dns",
+	"dns export", "dns diff", "dns restore", "dns",
 }
 
 // commandName never includes user input such as a zone or file name.
