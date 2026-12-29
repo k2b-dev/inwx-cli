@@ -315,7 +315,7 @@ func TestCNAMEUnderscoreTargetCreateAndUpdate(t *testing.T) {
 	state := newMutationServer(t)
 	defer state.server.Close()
 	options := testOptions(state.server.URL)
-	target := "109_70_197_43.rz.it.kolb-antik.com."
+	target := "192_0_2_43.rz.it.example.com."
 	args := []string{"--json", "--environment", "ote", "dns", "records", "create", "example.test", "--type", "CNAME", "--name", "gw", "--value", target}
 	preview := runMutationJSON(t, args, options)
 	if preview.Applied || state.mutations != 0 {

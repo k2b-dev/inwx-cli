@@ -177,7 +177,7 @@ func TestListZonesTrimsProviderWhitespace(t *testing.T) {
 		writeEnvelope(t, writer, 1000, map[string]any{
 			"count": 1,
 			"domains": []map[string]any{{
-				"domain": "rz.it.kolb-antik.com ",
+				"domain": "rz.it.example.com ",
 				"type":   "MASTER",
 			}},
 		})
@@ -189,7 +189,7 @@ func TestListZonesTrimsProviderWhitespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(zones) != 1 || zones[0].Name != "rz.it.kolb-antik.com." {
+	if len(zones) != 1 || zones[0].Name != "rz.it.example.com." {
 		t.Fatalf("unexpected zones %#v", zones)
 	}
 }
@@ -229,9 +229,9 @@ func TestListRecordsPreservesNonCanonicalProviderTarget(t *testing.T) {
 			"count": 1,
 			"record": []map[string]any{{
 				"id":      "81006",
-				"name":    "gw.it.kolb-antik.com",
+				"name":    "gw.it.example.com",
 				"type":    "CNAME",
-				"content": "109_70_197_43.rz.it.kolb-antik.com",
+				"content": "192_0_2_43.rz.it.example.com",
 				"ttl":     300,
 				"prio":    0,
 			}},
@@ -240,13 +240,13 @@ func TestListRecordsPreservesNonCanonicalProviderTarget(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(t, server.URL, Options{})
-	records, err := client.ListRecords(context.Background(), "kolb-antik.com.")
+	records, err := client.ListRecords(context.Background(), "example.com.")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(records) != 1 ||
 		records[0].ID != "81006" ||
-		records[0].Value != "109_70_197_43.rz.it.kolb-antik.com." {
+		records[0].Value != "192_0_2_43.rz.it.example.com." {
 		t.Fatalf("unexpected records %#v", records)
 	}
 }
