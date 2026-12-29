@@ -106,3 +106,39 @@ func integrationRun(args []string, options Options) (mutationResult, error) {
 	}
 	return envelope.Data, nil
 }
+
+func TestOTEWildcardExportAndDiff(t *testing.T) {
+	if os.Getenv("INWX_INTEGRATION") != "1" {
+		t.Skip("set INWX_INTEGRATION=1 to run the OT&E integration test")
+	}
+	if os.Getenv("INWX_ENVIRONMENT") != "ote" {
+		t.Fatal("integration tests refuse to run unless INWX_ENVIRONMENT=ote")
+	}
+	zone := os.Getenv("INWX_TEST_ZONE")
+	if zone == "" {
+		t.Fatal("INWX_TEST_ZONE must name a disposable OT&E zone")
+	}
+
+	options := Options{LookupEnv: os.LookupEnv}
+	name := "*.inwx-cli-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	created := integrationPreviewApply(t, []string{
+		"--json", "--environment", "ote", "dns", "records", "create", zone,
+		"--type", "TXT", "--name", name, "--value", `"first" "second"`, "--ttl", "300",
+	}, options)
+	path := exportFile(t, options, zone)
+	runText(t, options, 0, "dns", "diff", path)
+
+	deleted := integrationPreviewApply(t, []string{
+		"--json", "--environment", "ote", "dns", "records", "delete", zone, "--id", created.Final.ID,
+	}, options)
+	if !deleted.Verified {
+		t.Fatalf("delete was not verified: %#v", deleted)
+	}
+	if output := runText(t, options, 1, "dns", "diff", path); !strings.Contains(output, "- missing  "+name) {
+		t.Fatalf("the deleted record is not reported: %q", output)
+	}
+	preview := runText(t, options, 0, "dns", "restore", path, zone)
+	if !strings.Contains(preview, "Create: 1\n") {
+		t.Fatalf("unexpected restore preview %q", preview)
+	}
+}

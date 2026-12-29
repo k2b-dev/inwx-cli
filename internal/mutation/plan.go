@@ -156,9 +156,11 @@ func protectedType(recordType string) error {
 func ownerConflict(owner []dns.Record, requested dns.Record) error {
 	for _, current := range owner {
 		if current.Type == requested.Type && strings.EqualFold(current.Value, requested.Value) {
-			return &ConflictError{Message: fmt.Sprintf(
-				"record %s already has this name, type, and value", current.ID,
-			)}
+			message := "another record already has this name, type, and value"
+			if current.ID != "" {
+				message += ": ID " + current.ID
+			}
+			return &ConflictError{Message: message}
 		}
 		if current.Type == "CNAME" || requested.Type == "CNAME" {
 			return &ConflictError{Message: "CNAME records cannot coexist with another record at the same name"}

@@ -31,7 +31,7 @@ func TestRestorePlansOnlySafeCreates(t *testing.T) {
 	for _, skipped := range plan.Skipped {
 		reasons = append(reasons, skipped.Record.ID+" "+skipped.Reason)
 	}
-	want := []string{"12 CNAME", "13 record 3 already", "14 record type NS", "16 CNAME"}
+	want := []string{"12 CNAME", "13 another record already has this name, type, and value: ID 3", "14 record type NS", "16 CNAME"}
 	if len(reasons) != len(want) {
 		t.Fatalf("unexpected skips %q", reasons)
 	}
