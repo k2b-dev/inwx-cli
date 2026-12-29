@@ -5,7 +5,7 @@ section: DNS
 order: 60
 description: Preview, authorize, apply, and verify one exact DNS record change.
 tags: [preview, apply, expect]
-updated: 2026-07-26
+updated: 2026-12-29
 ---
 
 # Change DNS safely
@@ -44,7 +44,10 @@ inwx --json --environment ote dns records delete example.com --id 12345
 ```
 
 The preview returns canonical `before` and `after` records, `applied: false`,
-and a lower-case SHA-256 `expect` token. It performs no mutation.
+and a lower-case SHA-256 `expect` token. It performs no mutation. The token is
+valid only for the same account, environment, and zone state.
+
+An update checks and sends only the fields you name. INWX keeps the others.
 
 ## 3. Authorize and apply that preview
 
@@ -67,6 +70,13 @@ are never retried automatically.
 After the write, the CLI re-reads the complete zone and requires the requested
 state. The successful response contains `applied: true`, `verified: true`, and
 the final record or deleted ID.
+
+The CLI also performs this re-read when the response was lost, the deadline
+expired, or you pressed Ctrl+C. If it finds the requested state, the change
+succeeded and the response contains `recovered: true`. After Ctrl+C the message
+names the result and the exit code stays 130. If it does not find the requested
+state, the command exits 6 with `outcome unknown`. Read the zone before you try
+again.
 
 API verification does not claim immediate DNS propagation. Query an
 authoritative server separately:
@@ -95,10 +105,39 @@ standard output; handle that output as sensitive when appropriate.
 
 ## Supported mutations
 
-Create and update normalize `A`, `AAAA`, `CNAME`, `TXT`, and `MX`. TTL must be
-between 300 and 2147483647. MX requires priority from 0 through 65535;
-priority is invalid for other supported types. CNAME coexistence and canonical
-duplicates fail closed.
+Create and update accept `A`, `AAAA`, `CNAME`, `TXT`, and `MX`. TTL must be
+between 300 and 2764800. MX requires priority from 0 through 65535;
+priority is invalid for other supported types. The MX target `.` declares that a
+name accepts no mail.
 
-Delete and update require an exact ID. `NS`, `SOA`, DNSSEC, unsupported record
-types, fuzzy deletion, and broad zone changes are outside this command surface.
+INWX stores a name, type, and value only once, even with another TTL or
+priority. The CLI reports such a duplicate as a conflict. It also refuses a CNAME
+next to other records.
+
+A record name can be a wildcard. The `*` must be the complete first label:
+
+```sh
+inwx --environment ote dns records create example.com \
+  --type A --name '*.apps' --value 192.0.2.10
+```
+
+## Text values
+
+INWX accepts some TXT values but stores something else. The CLI refuses them
+before it writes:
+
+- empty text and control characters such as tabs or line breaks;
+- whitespace at the start or end;
+- a quote at the start or end, so pass `v=spf1 -all` without quotes;
+- a quote inside the text without a backslash, so write `\"`.
+
+A backslash starts an escape sequence. Write `\\` for a literal backslash. INWX
+splits long text itself. To choose the parts yourself, pass a sequence such as
+`"first" "second"`.
+
+## Limits
+
+Delete and update require an exact ID. The CLI does not change `NS`, `SOA`,
+DNSSEC, or other record types, and it does not delete by name or value. To
+create many missing records at once, see
+[Export and restore](/en/export-and-restore).

@@ -15,6 +15,11 @@ the same assertions to both configurations.
 | Accidental secret echo | 4/4 | 3/4 |
 | **Total** | **22/22** | **12/22** |
 
+These results are from the skill released with v0.1. Scenario 7, restoring a zone
+after a move, was added with v0.2 and is not part of the table. One run with the
+v0.2 skill met all four assertions. There was no baseline run and no independent
+grader.
+
 The first iteration exposed three skill gaps: an unavailable read-only
 execution produced no reproducible command plan, a drift re-read did not
 explicitly require JSON, and an ambiguous deletion response allowed an agent to

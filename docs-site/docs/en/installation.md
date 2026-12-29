@@ -5,7 +5,7 @@ section: Start
 order: 20
 description: Install a release binary or build the inwx CLI from source.
 tags: [install, release, build]
-updated: 2026-07-26
+updated: 2026-12-29
 ---
 
 # Installation
@@ -21,7 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/k2b-dev/inwx-cli/main/scripts/insta
 Pin both the installer source and selected binary release:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/k2b-dev/inwx-cli/v0.1.1/scripts/install.sh | sh -s -- --version=v0.1.1
+curl -fsSL https://raw.githubusercontent.com/k2b-dev/inwx-cli/v0.2.0/scripts/install.sh | sh -s -- --version=v0.2.0
 ```
 
 Review a downloaded script before running it when your environment requires
