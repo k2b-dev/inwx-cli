@@ -140,7 +140,8 @@ func (run *invocation) dispatch(parent context.Context, args []string) *commandE
 	}
 }
 
-// deadline limits one command.
+// deadline limits one step. Commands with a single step use it once. Commands
+// that work through a list use it for every zone or record.
 func (run *invocation) deadline(parent context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(parent, run.global.timeout)
 }
@@ -241,17 +242,24 @@ func (run *invocation) auth(parent context.Context, args []string) *commandError
 
 func (run *invocation) dns(parent context.Context, args []string) *commandError {
 	if len(args) == 1 && isHelp(args[0]) {
-		run.usage(usageZonesList, usageRecordsList, usageCreate, usageUpdate, usageDelete)
+		run.usage(usageZonesList, usageRecordsList, usageCreate, usageUpdate, usageDelete,
+			usageExport, usageDiff, usageRestore)
 		return nil
 	}
 	if len(args) == 0 {
-		return usageError(errors.New("usage: inwx dns zones|records"))
+		return usageError(errors.New("usage: inwx dns zones|records|export|diff|restore"))
 	}
 	switch args[0] {
 	case "zones":
 		return run.zones(parent, args[1:])
 	case "records":
 		return run.records(parent, args[1:])
+	case "export":
+		return run.export(parent, args[1:])
+	case "diff":
+		return run.diff(parent, args[1:])
+	case "restore":
+		return run.restore(parent, args[1:])
 	default:
 		return usageError(fmt.Errorf("unknown dns command %q", args[0]))
 	}
@@ -484,11 +492,15 @@ Usage:
   inwx [global flags] dns records create <zone> --type TYPE --name NAME (--value VALUE | --value-file PATH | --value-stdin)
   inwx [global flags] dns records update <zone> --id ID [changed fields]
   inwx [global flags] dns records delete <zone> --id ID
+  inwx [global flags] dns export (<zone>... | --all)
+  inwx [global flags] dns diff <file> [<zone>...]
+  inwx [global flags] dns restore <file> <zone>
 
 Global flags:
   --json                         emit versioned JSON
   --environment production|ote  select the fixed INWX endpoint
-  --timeout 20s                  command deadline (1s..5m)
+  --timeout 20s                  deadline (1s..5m), per zone or record for
+                                 export, diff, and restore
   --retries 2                    read retry count (0..5)
 
 This is an unofficial community project. It is not affiliated with, endorsed
