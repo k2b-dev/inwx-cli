@@ -182,7 +182,7 @@ with its fresh `--expect` token and `--apply`. Names and values never select a
 destructive target.
 
 CNAME targets accept ASCII underscore labels, such as
-`109_70_197_43.rz.example.com`. Create and update commands normalize these
+`192_0_2_43.rz.example.com`. Create and update commands normalize these
 targets just like record reads. MX targets retain hostname validation.
 
 For TXT values or other data that should not appear in process arguments, use
@@ -227,7 +227,7 @@ Detailed guides cover [environment selection](docs-site/docs/en/environments.md)
 
 ## For contributors
 
-Go 1.25 or newer is required. The CLI is built without CGO:
+Go 1.26 or newer is required. The CLI is built without CGO:
 
 ```sh
 CGO_ENABLED=0 go build -o inwx ./cmd/inwx
