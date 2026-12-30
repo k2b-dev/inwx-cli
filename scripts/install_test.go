@@ -259,7 +259,13 @@ func TestInstallHelpAndCredentialBoundary(t *testing.T) {
 func TestInstallerCommandsAreDocumentedExactly(t *testing.T) {
 	repositoryRoot := filepath.Clean("..")
 	canonical := "curl -fsSL https://raw.githubusercontent.com/k2b-dev/inwx-cli/main/scripts/install.sh | sh"
-	pinned := "curl -fsSL https://raw.githubusercontent.com/k2b-dev/inwx-cli/v0.1.1/scripts/install.sh | sh -s -- --version=v0.1.1"
+	title, _, _ := strings.Cut(string(mustRead(t, filepath.Join(repositoryRoot, ".github", "release-notes.md"))), "\n")
+	tag, ok := strings.CutPrefix(title, "# inwx ")
+	if !ok {
+		t.Fatalf("the first line of the release notes names no version: %q", title)
+	}
+	pinned := "curl -fsSL https://raw.githubusercontent.com/k2b-dev/inwx-cli/" + tag +
+		"/scripts/install.sh | sh -s -- --version=" + tag
 	for _, path := range []string{
 		filepath.Join(repositoryRoot, "README.md"),
 		filepath.Join(repositoryRoot, "docs-site", "docs", "en", "installation.md"),
