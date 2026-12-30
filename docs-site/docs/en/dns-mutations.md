@@ -72,9 +72,9 @@ state. The successful response contains `applied: true`, `verified: true`, and
 the final record or deleted ID.
 
 The CLI also performs this re-read when the response was lost, the deadline
-expired, or you pressed Ctrl+C. If it finds the requested state, the change
-succeeded and the response contains `recovered: true`. After Ctrl+C the message
-names the result and the exit code stays 130. If it does not find the requested
+expired, or you pressed Ctrl+C. If it finds the requested state after a lost
+response, the change succeeded and the response contains `recovered: true`.
+After Ctrl+C the message names the result and the exit code is always 130. If it does not find the requested
 state, the command exits 6 with `outcome unknown`. Read the zone before you try
 again.
 

@@ -360,6 +360,12 @@ func TestRecreateAcceptsStoredFormsOnly(t *testing.T) {
 			t.Errorf("%s %q: got %#v, err=%v", record.Type, record.Value, created, err)
 		}
 	}
+	// The name of a record that was once created without a trailing dot.
+	doubled := with("A", "192.0.2.1", nil)
+	doubled.Name, doubled.FQDN = "www.example.test", "www.example.test.example.test."
+	if created, err := Recreate(doubled); err != nil || created.FQDN != doubled.FQDN {
+		t.Errorf("got %#v, err=%v", created, err)
+	}
 	lowTTL, badName := with("A", "192.0.2.1", nil), with("A", "192.0.2.1", nil)
 	lowTTL.TTL = 60
 	badName.Name, badName.FQDN = "foo.*", "foo.*.example.test."

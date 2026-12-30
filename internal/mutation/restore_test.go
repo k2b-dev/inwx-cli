@@ -42,6 +42,15 @@ func TestRestorePlansOnlySafeCreates(t *testing.T) {
 	}
 }
 
+func TestRestoreAppliesTheSameCNAMERuleAsCreate(t *testing.T) {
+	t.Parallel()
+	current := []dns.Record{record("1", "@", "SOA", "serial 1")}
+	plan := Restore(ote, "example.test.", current, []dns.Record{record("11", "@", "CNAME", "target.example.")})
+	if len(plan.Create) != 0 || len(plan.Skipped) != 1 {
+		t.Fatalf("a CNAME next to the SOA record was planned: %#v", plan)
+	}
+}
+
 func TestRestoreTokenCoversZoneAccountAndPlan(t *testing.T) {
 	t.Parallel()
 	current := []dns.Record{record("1", "@", "SOA", "serial 1"), record("2", "keep", "A", "192.0.2.1")}

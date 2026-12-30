@@ -547,3 +547,116 @@ func TestWildcardCreateAndFilter(t *testing.T) {
 		t.Fatalf("exit=%d stdout=%q", exit, stdout.String())
 	}
 }
+
+// A success envelope without data proves nothing. It must not look like an
+// empty zone, an empty account, or a finished deletion.
+func TestResponseWithoutDataIsNotAnEmptyZone(t *testing.T) {
+	t.Parallel()
+	for name, body := range map[string]string{
+		"no data":       `{"code":1000}`,
+		"null data":     `{"code":1000,"resData":null}`,
+		"no count":      `{"code":1000,"resData":{}}`,
+		"invalid bytes": "{\"code\":1000,\"msg\":\"caf\xe9\",\"resData\":{\"count\":0,\"record\":[],\"domains\":[]}}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			state, options := snapshotServer(t)
+			apply := applyArgs(t, recordsArgs("delete", "example.test", "--id", "1"), options)
+			broken, records := "nameserver.info", len(state.records)
+			deleted := false
+			state.intercept = func(method string, writer http.ResponseWriter, _ *http.Request) bool {
+				if method == "nameserver.deleteRecord" {
+					deleted = true
+					writer.WriteHeader(http.StatusBadGateway)
+					return true
+				}
+				if method != broken || (broken == "nameserver.info" && !deleted) {
+					return false
+				}
+				_, _ = io.WriteString(writer, body)
+				return true
+			}
+			failed := runFailure(t, context.Background(), apply, options, 6)
+			if !strings.Contains(failed.Message, "outcome unknown") || len(state.records) != records {
+				t.Fatalf("unexpected failure %#v", failed)
+			}
+			export := []string{"--json", "--environment", "ote", "dns", "export", "--all"}
+			runFailure(t, context.Background(), export, options, 4)
+			broken = "nameserver.list"
+			runFailure(t, context.Background(), export, options, 4)
+		})
+	}
+}
+
+// Ctrl+C after INWX confirmed the write still exits 130 and names the result.
+func TestInterruptDuringTheCheckNamesTheResult(t *testing.T) {
+	t.Parallel()
+	stopAtCheck := func(state *mutationServer, ctx *stoppable) {
+		state.intercept = func(method string, _ http.ResponseWriter, _ *http.Request) bool {
+			if method == "nameserver.info" && state.count("nameserver.createRecord") > 0 {
+				ctx.stop()
+			}
+			return false
+		}
+	}
+
+	state := newMutationServer(t)
+	defer state.server.Close()
+	options := testOptions(state.server.URL)
+	apply := applyArgs(t, recordsArgs(
+		"create", "example.test", "--type", "A", "--name", "www", "--value", "192.0.2.1"), options)
+	ctx := newStoppable(context.Canceled)
+	stopAtCheck(state, ctx)
+	failed := runFailure(t, ctx, apply, options, 130)
+	if !strings.Contains(failed.Message, "applied and verified") {
+		t.Fatalf("unexpected failure %#v", failed)
+	}
+
+	state, options, path, preview := restoreCase(t)
+	ctx = newStoppable(context.Canceled)
+	stopAtCheck(state, ctx)
+	failed = runFailure(t, ctx, []string{"--json", "--environment", "ote",
+		"dns", "restore", path, "example.test", "--expect", preview.Expect, "--apply"}, options, 130)
+	if !strings.Contains(failed.Message, "3 created, 0 not created, 0 unknown") {
+		t.Fatalf("unexpected failure %#v", failed)
+	}
+}
+
+func TestTextResultShowsTheStoredRecord(t *testing.T) {
+	t.Parallel()
+	state := newMutationServer(t)
+	defer state.server.Close()
+	options := testOptions(state.server.URL)
+	args := []string{"create", "example.test", "--type", "A", "--name", "www", "--value", "192.0.2.1"}
+	apply := applyArgs(t, recordsArgs(args...), options)
+	var stdout bytes.Buffer
+	exit := Run(context.Background(), apply[1:], &stdout, io.Discard, options)
+	id := state.records[len(state.records)-1].ID
+	if exit != 0 || !strings.Contains(stdout.String(), "Recovered: false\nFinal: {\"id\":\""+id+"\"") {
+		t.Fatalf("exit=%d stdout=%q", exit, stdout.String())
+	}
+}
+
+// An unset shell variable must not silently drop the requested value.
+func TestEmptyValueFileIsAnError(t *testing.T) {
+	t.Parallel()
+	failed := runFailure(t, context.Background(), recordsArgs(
+		"update", "example.test", "--id", "1", "--ttl", "300", "--value-file", ""), testOptions("http://127.0.0.1:1"), 2)
+	if !strings.Contains(failed.Message, "--value-file") {
+		t.Fatalf("unexpected failure %#v", failed)
+	}
+}
+
+func TestEarlyErrorsNameTheCommand(t *testing.T) {
+	t.Parallel()
+	for wantExit, globals := range map[int][]string{
+		2: {"--json", "--timeout", "0s"},
+		3: {"--json", "--environment", "bad"},
+	} {
+		var stderr bytes.Buffer
+		exit := Run(context.Background(), append(globals, "dns", "zones", "list"), io.Discard, &stderr, testOptions(""))
+		if exit != wantExit || !strings.Contains(stderr.String(), `"command":"dns.zones.list"`) {
+			t.Errorf("%v: exit=%d stderr=%q", globals, exit, stderr.String())
+		}
+	}
+}
