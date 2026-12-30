@@ -13,7 +13,7 @@ func Recreate(saved Record) (Record, error) {
 	if !IsMutableType(saved.Type) {
 		return Record{}, fmt.Errorf("record type %s cannot be created", saved.Type)
 	}
-	name, fqdn, err := NormalizeInputName(saved.Name, saved.Zone)
+	name, fqdn, err := NormalizeInputName(saved.FQDN, saved.Zone)
 	if err != nil {
 		return Record{}, err
 	}

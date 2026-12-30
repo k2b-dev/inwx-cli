@@ -25,7 +25,9 @@
 - A preview token works only for the account it was created with.
 - Credentials are redacted in every error path.
 - `--value-stdin` stops on Ctrl+C and after `--timeout`.
-- Lost output is an error in every command.
+- Lost output is an error in every command, also when the reader closed the pipe.
+- A response without data is an error and no longer looks like an empty zone.
+- The text output of an applied change shows the stored record with its ID.
 
 ## Check your scripts
 

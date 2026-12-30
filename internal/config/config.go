@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"unicode/utf8"
@@ -104,7 +105,7 @@ func readCredential(lookup LookupEnv, name string) (string, error) {
 
 	info, err := os.Stat(path)
 	if err != nil {
-		return "", fmt.Errorf("read %s_FILE: %w", name, err)
+		return "", fmt.Errorf("read %s_FILE: %w", name, withoutPath(err))
 	}
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("%s_FILE must reference a regular file", name)
@@ -115,7 +116,7 @@ func readCredential(lookup LookupEnv, name string) (string, error) {
 
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("read %s_FILE: %w", name, err)
+		return "", fmt.Errorf("read %s_FILE: %w", name, withoutPath(err))
 	}
 	if len(content) > maxCredentialSize {
 		return "", fmt.Errorf("%s_FILE exceeds 64 KiB", name)
@@ -128,4 +129,14 @@ func readCredential(lookup LookupEnv, name string) (string, error) {
 		value = strings.TrimSuffix(value, "\n")
 	}
 	return value, nil
+}
+
+// withoutPath drops the path from a file error. Someone may have put the
+// credential itself into the _FILE variable.
+func withoutPath(err error) error {
+	var pathError *fs.PathError
+	if errors.As(err, &pathError) {
+		return pathError.Err
+	}
+	return err
 }

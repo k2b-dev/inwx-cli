@@ -88,11 +88,11 @@ func Run(
 	run.global = global
 	run.environment.Name = environmentLabel(global, options)
 	if err != nil {
-		return run.writeFailure(stderr, "", usageError(err))
+		return run.writeFailure(stderr, commandName(rest), usageError(err))
 	}
 	environment, err := config.ResolveEnvironment(global.environment, options.LookupEnv)
 	if err != nil {
-		return run.writeFailure(stderr, "", configError(err))
+		return run.writeFailure(stderr, commandName(rest), configError(err))
 	}
 	if options.EndpointOverride != "" {
 		environment.Endpoint = options.EndpointOverride
@@ -180,10 +180,10 @@ func parseGlobal(args []string) (globalOptions, []string, error) {
 		return options, nil, err
 	}
 	if options.timeout < time.Second || options.timeout > 5*time.Minute {
-		return options, nil, errors.New("--timeout must be between 1s and 5m")
+		return options, flags.Args(), errors.New("--timeout must be between 1s and 5m")
 	}
 	if options.retries < 0 || options.retries > 5 {
-		return options, nil, errors.New("--retries must be between 0 and 5")
+		return options, flags.Args(), errors.New("--retries must be between 0 and 5")
 	}
 	return options, flags.Args(), nil
 }

@@ -47,7 +47,7 @@ type mutationFlags struct {
 	recordType string
 	name       optionalString
 	value      optionalString
-	valueFile  string
+	valueFile  optionalString
 	valueStdin bool
 	ttl        optionalInt
 	priority   optionalInt
@@ -168,7 +168,7 @@ func (run *invocation) mutateRecord(parent context.Context, operation string, ar
 	if final != nil {
 		id = final.ID
 	}
-	if submitErr != nil && errors.Is(parent.Err(), context.Canceled) {
+	if errors.Is(parent.Err(), context.Canceled) {
 		return verificationError(fmt.Errorf("the change to record ID %s was applied and verified", id))
 	}
 	output.Applied = true
@@ -232,7 +232,7 @@ func parseMutationFlags(operation string, args []string) (mutationFlags, []strin
 	flags.StringVar(&result.recordType, "type", "", "")
 	flags.Var(&result.name, "name", "")
 	flags.Var(&result.value, "value", "")
-	flags.StringVar(&result.valueFile, "value-file", "", "")
+	flags.Var(&result.valueFile, "value-file", "")
 	flags.BoolVar(&result.valueStdin, "value-stdin", false, "")
 	flags.Var(&result.ttl, "ttl", "")
 	flags.Var(&result.priority, "priority", "")
@@ -274,7 +274,7 @@ func validateMutationFlags(operation string, result mutationFlags) error {
 		if result.recordType != "" {
 			return errors.New("--type is not valid for update")
 		}
-		if !result.name.set && !result.value.set && result.valueFile == "" &&
+		if !result.name.set && !result.value.set && !result.valueFile.set &&
 			!result.valueStdin && !result.ttl.set && !result.priority.set {
 			return errors.New("update requires at least one changed field")
 		}
@@ -283,7 +283,7 @@ func validateMutationFlags(operation string, result mutationFlags) error {
 			return errors.New("delete requires --id")
 		}
 		if result.recordType != "" || result.name.set || result.value.set ||
-			result.valueFile != "" || result.valueStdin || result.ttl.set || result.priority.set {
+			result.valueFile.set || result.valueStdin || result.ttl.set || result.priority.set {
 			return errors.New("delete only accepts --id, --expect, and --apply")
 		}
 	}
@@ -293,7 +293,7 @@ func validateMutationFlags(operation string, result mutationFlags) error {
 // readMutationValue returns nil when no value source was given.
 func readMutationValue(ctx context.Context, flags mutationFlags, stdin io.Reader) (*string, error) {
 	sources := 0
-	for _, set := range []bool{flags.value.set, flags.valueFile != "", flags.valueStdin} {
+	for _, set := range []bool{flags.value.set, flags.valueFile.set, flags.valueStdin} {
 		if set {
 			sources++
 		}
@@ -308,8 +308,8 @@ func readMutationValue(ctx context.Context, flags mutationFlags, stdin io.Reader
 		return &flags.value.value, nil
 	}
 	reader := stdin
-	if flags.valueFile != "" {
-		file, err := openRegularFile(flags.valueFile)
+	if flags.valueFile.set {
+		file, err := openRegularFile(flags.valueFile.value)
 		if err != nil {
 			return nil, fmt.Errorf("--value-file: %w", err)
 		}
@@ -475,6 +475,9 @@ func (run *invocation) writeMutation(output mutationOutput) *commandError {
 			"Authoritative verification: query %s %s in %s after DNS propagation\n",
 			output.Authoritative.Type, output.Authoritative.FQDN, run.environment.Name,
 		)
+		if output.Applied {
+			_, _ = fmt.Fprintf(run.stdout, "Recovered: %t\nFinal: %s\n", output.Recovered, plainJSON(output.Final))
+		}
 		if run.stdout.err != nil {
 			failure = outputError(run.stdout.err)
 		}

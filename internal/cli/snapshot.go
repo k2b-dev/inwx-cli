@@ -259,12 +259,15 @@ func (run *invocation) restore(parent context.Context, args []string) *commandEr
 			output.Created = append(output.Created, outcome.Record)
 		}
 	}
-	if len(output.Created) == len(plan.Create) &&
-		!(submitErr != nil && errors.Is(parent.Err(), context.Canceled)) {
+	interrupted := errors.Is(parent.Err(), context.Canceled)
+	if len(output.Created) == len(plan.Create) && !interrupted {
 		output.Applied = true
 		output.Verified = true
 		output.Recovered = submitErr != nil
 		return run.writeRestore(output)
+	}
+	if submitErr == nil {
+		submitErr = parent.Err()
 	}
 	return incompleteRestore(outcomes, submitErr, readErr)
 }

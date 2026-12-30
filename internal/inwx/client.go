@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/k2b-dev/inwx-cli/internal/dns"
 )
@@ -198,7 +199,7 @@ func (client *Client) ListZones(ctx context.Context) ([]Zone, error) {
 
 	for page := 1; ; page++ {
 		var data struct {
-			Count   int `json:"count"`
+			Count   *int `json:"count"`
 			Domains []struct {
 				Domain string `json:"domain"`
 				Type   string `json:"type"`
@@ -211,12 +212,15 @@ func (client *Client) ListZones(ctx context.Context) ([]Zone, error) {
 			return nil, err
 		}
 
-		if data.Count < 0 || data.Count > maxZones {
-			return nil, fmt.Errorf("INWX returned invalid zone count %d", data.Count)
+		if data.Count == nil {
+			return nil, errMissingCount
+		}
+		if *data.Count < 0 || *data.Count > maxZones {
+			return nil, fmt.Errorf("INWX returned invalid zone count %d", *data.Count)
 		}
 		if total == -1 {
-			total = data.Count
-		} else if data.Count != total {
+			total = *data.Count
+		} else if *data.Count != total {
 			return nil, fmt.Errorf("INWX zone count changed during pagination")
 		}
 		if len(data.Domains) == 0 && len(zones) < total {
@@ -247,9 +251,13 @@ func (client *Client) ListZones(ctx context.Context) ([]Zone, error) {
 	return zones, nil
 }
 
+// errMissingCount keeps a response without data from looking like an empty
+// zone or account.
+var errMissingCount = errors.New("INWX response is missing the count")
+
 func (client *Client) ListRecords(ctx context.Context, zone string) ([]dns.Record, error) {
 	var data struct {
-		Count   int             `json:"count"`
+		Count   *int            `json:"count"`
 		Records []dns.RawRecord `json:"record"`
 	}
 	if err := client.call(ctx, "nameserver.info", map[string]string{
@@ -257,10 +265,13 @@ func (client *Client) ListRecords(ctx context.Context, zone string) ([]dns.Recor
 	}, &data, true); err != nil {
 		return nil, err
 	}
-	if data.Count != len(data.Records) {
+	if data.Count == nil {
+		return nil, errMissingCount
+	}
+	if *data.Count != len(data.Records) {
 		return nil, fmt.Errorf(
 			"INWX record count %d does not match returned records %d",
-			data.Count,
+			*data.Count,
 			len(data.Records),
 		)
 	}
@@ -457,6 +468,11 @@ func (client *Client) do(
 	}
 	if len(content) > maxResponseSize {
 		return responseEnvelope{}, 0, errors.New("INWX response exceeds 4 MiB")
+	}
+
+	// The JSON decoder would silently replace the invalid bytes.
+	if !utf8.Valid(content) {
+		return responseEnvelope{}, 0, errors.New("INWX response is not valid UTF-8")
 	}
 
 	var envelope responseEnvelope

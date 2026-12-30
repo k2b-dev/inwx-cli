@@ -21,13 +21,13 @@ type RestorePlan struct {
 // SOA, whose serial number changes with every write.
 func Restore(target Target, zone string, current, missing []dns.Record) RestorePlan {
 	plan := RestorePlan{Create: []dns.Record{}, Skipped: []Skipped{}}
-	state := make([]dns.Record, 0, len(current)+len(missing))
+	before := make([]dns.Record, 0, len(current))
 	for _, record := range current {
 		if record.Type != "SOA" {
-			state = append(state, record)
+			before = append(before, record)
 		}
 	}
-	before := state
+	state := append([]dns.Record{}, current...)
 
 	for _, saved := range missing {
 		requested, err := dns.Recreate(saved)

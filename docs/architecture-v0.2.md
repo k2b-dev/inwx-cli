@@ -140,8 +140,9 @@ network request. The shared secret is optional unless INWX requests
 `GOOGLE-AUTH`.
 
 Passwords and TOTP shared secrets have no command-line flags, config files, or
-debug representation. Error text redacts all loaded credential values. The CLI
-does not load `.env` files.
+debug representation. Error text redacts all loaded credential values. An error
+about a `_FILE` variable names the variable but not its value. The CLI does not
+load `.env` files.
 
 ## Transport, timeout, and retry rules
 
@@ -153,6 +154,7 @@ Waiting for `--value-stdin` counts toward the deadline.
 
 SIGINT cancels the context and exits 130. If a write was already sent, the CLI
 still performs the re-read described below and adds its result to the message.
+This also applies when SIGINT arrives during the re-read of a confirmed write.
 A second SIGINT ends the process immediately.
 
 `--retries` accepts 0 through 5 and defaults to 2. Read-only calls may retry
@@ -263,6 +265,10 @@ is an API error.
 documented paging contract. The CLI requires the count to equal the record
 array length and refuses to act on a partial response.
 
+A list response without `count` is an API error, even with a success code. It
+never counts as an empty zone or account. A response that is not valid UTF-8 is
+an API error too.
+
 Duplicate zones or record IDs in one response are API errors.
 
 ## Output contract
@@ -271,8 +277,8 @@ Human output is a deterministic table on stdout. Diagnostics and errors go to
 stderr. Output contains no color. Control characters in names and values are
 escaped in tables and lists.
 
-A command whose output could not be written exits 4. After a verified write the
-message says that the change was applied.
+A command whose output could not be written exits 4, also when the reader closed
+the pipe. After a verified write the message says that the change was applied.
 
 `--json` emits one compact JSON object followed by LF. Successful data goes to
 stdout; errors use the same envelope on stderr and leave stdout empty.
@@ -407,8 +413,8 @@ empty and the error names the zone.
 
 `diff` and `restore` read the file before they contact INWX. They refuse a file
 that is incomplete, has another schema version, contains a zone or record ID
-twice, or contains a record that is not in canonical form. They also refuse a
-file from the environment that is not selected.
+twice, is not valid UTF-8, or contains a record that is not in canonical form.
+They also refuse a file from the environment that is not selected.
 
 ### Diff
 

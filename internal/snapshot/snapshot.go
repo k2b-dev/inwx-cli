@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"time"
+	"unicode/utf8"
 
 	"github.com/k2b-dev/inwx-cli/internal/dns"
 )
@@ -44,6 +45,10 @@ func Read(reader io.Reader) (Snapshot, error) {
 	}
 	if len(content) > maxSize {
 		return Snapshot{}, errors.New("file exceeds 64 MiB")
+	}
+	// The JSON decoder would silently replace the invalid bytes.
+	if !utf8.Valid(content) {
+		return Snapshot{}, errors.New("file is not valid UTF-8 text")
 	}
 	var envelope struct {
 		SchemaVersion string `json:"schema_version"`
@@ -118,13 +123,21 @@ func validateRecord(zone string, record dns.Record) error {
 	if record.Priority != nil {
 		raw.Priority = uint64(*record.Priority)
 	}
+	if redirect := record.Redirect; redirect != nil {
+		raw.RedirectType = redirect.Type
+		raw.RedirectAppend = redirect.Append
+		raw.RedirectTitle = redirect.Title
+		raw.RedirectDescription = redirect.Description
+		raw.RedirectKeywords = redirect.Keywords
+		raw.RedirectFavIcon = redirect.FavIcon
+	}
 	canonical, err := dns.FromAPI(zone, raw)
 	if err != nil {
 		return err
 	}
 	if record.Zone != canonical.Zone || record.Name != canonical.Name ||
 		record.FQDN != canonical.FQDN || record.Type != canonical.Type ||
-		record.Value != canonical.Value {
+		record.Value != canonical.Value || !sameSettings(record, canonical) {
 		return errors.New("record is not in canonical form")
 	}
 	return nil

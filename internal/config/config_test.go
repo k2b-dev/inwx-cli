@@ -98,6 +98,19 @@ func TestLoadCredentialsRejectsNonRegularFile(t *testing.T) {
 	}
 }
 
+// Someone may put the password itself into INWX_PASSWORD_FILE.
+func TestFileErrorDoesNotRepeatTheVariable(t *testing.T) {
+	t.Parallel()
+
+	_, err := LoadCredentials(mapLookup(map[string]string{
+		"INWX_USERNAME":      "operator",
+		"INWX_PASSWORD_FILE": "not-a-path",
+	}))
+	if err == nil || strings.Contains(err.Error(), "not-a-path") || !strings.Contains(err.Error(), "INWX_PASSWORD_FILE") {
+		t.Fatalf("unexpected error %v", err)
+	}
+}
+
 func mapLookup(values map[string]string) LookupEnv {
 	return func(name string) (string, bool) {
 		value, ok := values[name]

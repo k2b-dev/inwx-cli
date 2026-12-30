@@ -51,6 +51,9 @@ func TestReadRefusesDamagedFiles(t *testing.T) {
 		"record twice":     zoneWith("[" + recordA + "," + recordA + "]"),
 		"record elsewhere": zoneWith("[" + strings.ReplaceAll(recordA, "www.example.test.", "www.example.com.") + "]"),
 		"edited name":      zoneWith("[" + strings.Replace(recordA, `"www"`, `"mail"`, 1) + "]"),
+		"invalid UTF-8":    strings.Replace(complete, "MASTER", "MASTER\xe9", 1),
+		"MX priority":      zoneWith("[" + strings.Replace(recordA, `"A","value":"192.0.2.1"`, `"MX","value":"mail.example.com."`, 1) + "]"),
+		"URL settings":     zoneWith("[" + strings.Replace(recordA, `"A"`, `"URL"`, 1) + "]"),
 		"no ID":            zoneWith("[" + strings.Replace(recordA, `"id":"1"`, `"id":""`, 1) + "]"),
 	} {
 		if snapshot, err := Read(strings.NewReader(content)); err == nil {
